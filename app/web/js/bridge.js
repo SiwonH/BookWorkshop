@@ -140,14 +140,25 @@
     }
   }
 
+  const LONG_ANDROID_METHODS = new Set([
+    "login_gdrive",
+    "run_gdrive_backup",
+    "pull_remote_into_current",
+    "restore_remote_book",
+    "export_book",
+    "export_book_proof_bundle",
+    "export_book_zip",
+  ]);
+
   function invokeAndroidApi(method, args) {
     return new Promise((resolve) => {
       const reqId = `req_${++androidSeq}`;
+      const timeoutMs = LONG_ANDROID_METHODS.has(String(method)) ? 210000 : 60000;
       const timer = setTimeout(() => {
         if (!androidPending.has(reqId)) return;
         androidPending.delete(reqId);
         resolve({ ok: false, error: `요청 시간이 초과되었습니다: ${method}` });
-      }, 60000);
+      }, timeoutMs);
       androidPending.set(reqId, { resolve, timer });
       try {
         window.BookWorkshopAndroid.invoke(reqId, String(method), JSON.stringify(args));
@@ -164,6 +175,29 @@
     document.body.classList.add("platform-android");
   }
   BW._onAndroidResult = (reqId, jsonStr) => resolveAndroidRequest(reqId, jsonStr);
+  BW._onAndroidImeChanged = (isOpen) => {
+    try {
+      BW.app?.setMobileKeyboardOpen?.(Boolean(isOpen));
+    } catch (_err) {
+      // Ignore transient IME events before app init
+    }
+  };
+  BW.android = {
+    hideKeyboard() {
+      try {
+        window.BookWorkshopAndroid?.hideKeyboard?.();
+      } catch (_err) {
+        // Ignore on desktop or older WebViews
+      }
+    },
+    setSystemBarColor(hex, isDark) {
+      try {
+        window.BookWorkshopAndroid?.setSystemBarColor?.(String(hex || ""), Boolean(isDark));
+      } catch (_err) {
+        // Ignore on desktop or older WebViews
+      }
+    },
+  };
   BW._onAndroidResultBase64 = (reqId, b64) => {
     try {
       resolveAndroidRequest(reqId, decodeBase64Utf8(b64));

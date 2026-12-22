@@ -61,17 +61,24 @@
         <button class="edge-toggle right" id="toggleRightBtn" type="button" title="정보창 접기/펼치기">›</button>
 
         <header class="editor-header">
+          <button class="tool-btn mobile-only" id="mobileTreeBtn" type="button" title="목차 열기" aria-label="목차 열기">☰</button>
           <div class="editor-crumb">
             <span class="crumb-path" id="crumbPath">목차</span>
             <span class="crumb-title" id="crumbTitle" title="클릭하여 씬 이름 변경">씬을 선택하세요</span>
           </div>
           <div class="editor-tools">
             <button class="tool-btn" id="findBtn" type="button" title="찾기 및 바꾸기 (Ctrl+F / Ctrl+H)" aria-label="찾기 및 바꾸기">🔍</button>
+            <button class="tool-btn mobile-only" id="mobileInspBtn" type="button" title="통계 · 메모 · 서랍" aria-label="통계 · 메모 · 서랍">📝</button>
             <button class="tool-btn" id="lockModeBtn" type="button" title="원고 잠금 (Alt+L)" aria-label="원고 잠금">🔓</button>
             <button class="tool-btn" id="replayBtn" type="button" title="되돌리기 · 타임랩스" aria-label="되돌리기 · 타임랩스">🕒</button>
             <button class="tool-btn" id="focusModeBtn" type="button" title="집중 모드 (Ctrl+Shift+F)" aria-label="집중 모드">⛶</button>
             <button class="tool-btn" id="moreBtn" type="button" title="더보기" aria-label="더보기">⋯</button>
             <div class="more-menu" id="moreMenu">
+              <button class="mobile-only" id="menuMobileFocusBtn" type="button">⛶ 집중 모드</button>
+              <button class="mobile-only" id="menuMobileLockBtn" type="button">🔓 원고 잠금</button>
+              <button class="mobile-only" id="menuMobileReplayBtn" type="button">🕒 타임랩스</button>
+              <button class="mobile-only" id="menuMobileCopyAllBtn" type="button">📋 씬 전문 복사</button>
+              <button class="mobile-only" id="menuMobilePublishBtn" type="button">📖 출판 · 내보내기</button>
               <button id="menuPrefsBtn" type="button">글꼴 · 들여쓰기 설정</button>
               <button id="menuMacrosBtn" type="button">문자 변환 매크로</button>
               <button id="menuBookReplaceBtn" type="button">책 전체 찾기 · 조사 보정 바꾸기</button>
@@ -127,10 +134,23 @@
           <div class="selection-footer-badge hidden" id="footerSelectionBadge"></div>
           <div id="footerMetricsText">현재 0자 · 공백 제외 0자 · r0</div>
         </footer>
+
+        <div class="mobile-kbd-bar mobile-only hidden" id="mobileKbdBar" aria-label="키보드 빠른 도구">
+          <button class="kbd-tool-btn" id="kbdIndentBtn" type="button">⇥ 들여쓰기</button>
+          <button class="kbd-tool-btn" id="kbdUndoBtn" type="button">↶ 실행취소</button>
+          <button class="kbd-tool-btn" id="kbdQuoteBtn" type="button">“ ” 따옴표</button>
+          <button class="kbd-tool-btn" id="kbdDashBtn" type="button">— 줄표</button>
+          <button class="kbd-tool-btn" id="kbdLockBtn" type="button">🔓 잠금</button>
+          <button class="kbd-tool-btn kbd-hide" id="kbdHideBtn" type="button">⌄ 내리기</button>
+        </div>
       </main>
 
       <!-- 우측 3탭 인스펙터 -->
       <aside class="inspector" aria-label="집필 정보창">
+        <div class="mobile-insp-head mobile-only" id="mobileInspHead">
+          <span class="sheet-handle" aria-hidden="true"></span>
+          <button class="mobile-sheet-close" id="mobileInspCloseBtn" type="button" aria-label="정보창 닫기">✕</button>
+        </div>
         <div class="insp-tabs">
           <button class="insp-tab active" data-insp="stats" type="button">통계</button>
           <button class="insp-tab" data-insp="memo" type="button">자유 메모</button>
@@ -211,7 +231,7 @@
             <label>표지 이미지 (선택 · 책 폴더로 자동 복사)</label>
             <div class="field-row">
               <input class="field-input" id="pubCoverInput" type="text" style="flex:1;" placeholder="표지 파일 경로 (예: cover.png)">
-              <button class="btn-secondary" id="pubPickCoverBtn" type="button">이미지 선택</button>
+              <button class="btn-secondary desktop-only" id="pubPickCoverBtn" type="button">이미지 선택</button>
             </div>
           </div>
           <div class="field-row">
@@ -242,7 +262,7 @@
         <div class="panel-card">
           <h2>2. 조판 옵션 및 형식 선택</h2>
           <div class="field-row" style="gap:14px;">
-            <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="docx" checked> DOCX (투고·인쇄용)</label>
+            <label class="search-opt" id="pubDocxLabel"><input class="pub-fmt-chk" type="checkbox" value="docx" checked> DOCX (투고·인쇄용)</label>
             <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="epub" checked> EPUB 3 (전자책)</label>
             <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="txt"> TXT (UTF-8)</label>
             <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="md"> Markdown</label>
@@ -325,13 +345,13 @@
           <div class="panel-actions">
             <button class="btn-primary" id="gdriveLoginBtn" type="button">🔑 Google로 로그인</button>
             <button class="btn-secondary hidden" id="gdriveLogoutBtn" type="button">로그아웃</button>
-            <label class="search-opt"><input id="gdrivePublicPcChk" type="checkbox"> 공용 PC 모드 (종료 시 자동 로그아웃)</label>
+            <label class="search-opt" id="gdrivePublicPcLabel"><input id="gdrivePublicPcChk" type="checkbox"> 공용 PC 모드 (종료 시 자동 로그아웃)</label>
           </div>
           <details id="gdriveClientDetails" style="margin:4px 0;">
             <summary style="cursor:pointer; font-size:12.5px; color:var(--muted);">Google OAuth 클라이언트 설정 (최초 1회 · client_secret.json)</summary>
             <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2);">
               <div class="field-row" style="flex-wrap:wrap;">
-                <button class="btn-secondary" id="importGdriveClientJsonBtn" type="button">📄 client_secret.json 불러오기</button>
+                <button class="btn-secondary desktop-only" id="importGdriveClientJsonBtn" type="button">📄 client_secret.json 불러오기</button>
                 <span style="font-size:12px; color:var(--muted);">또는 아래에 직접 입력해 저장하세요.</span>
               </div>
               <div class="field-row" style="flex-wrap:wrap;">
@@ -346,7 +366,7 @@
             <button class="btn-secondary hidden" id="reconnectGdriveBtn" type="button">🔑 Google Drive 재로그인</button>
             <button class="btn-secondary" id="pullRemoteSyncBtn" type="button">⬇️ 최신 백업 이어받기</button>
             <button class="btn-secondary" id="runRecoveryDrillBtn" type="button">🛡️ 백업 정상인지 점검</button>
-            <button class="btn-secondary" id="restoreFromGdriveBtn" type="button">♻️ 새 폴더로 복원</button>
+            <button class="btn-secondary desktop-only" id="restoreFromGdriveBtn" type="button">♻️ 새 폴더로 복원</button>
           </div>
           <div id="drillResultLine" style="font-size:13px; color:var(--muted);"></div>
           <div class="field-row" style="flex-wrap:wrap;">
@@ -393,7 +413,7 @@
           <div id="exportProofResult" style="font-size:13px; color:var(--muted);"></div>
         </div>
 
-        <div class="panel-card">
+        <div class="panel-card" id="desktopUpdateCard">
           <h2>5. 앱 버전 &amp; GitHub Releases 자동 업데이트</h2>
           <div style="font-size:13px; color:var(--muted); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <span>현재 버전: <strong id="appVersionBadge">v1.0.0</strong></span>
@@ -416,6 +436,25 @@
       </div>
     </section>
   </div>
+
+  <nav class="mobile-bottom-nav mobile-only" id="mobileBottomNav" aria-label="모바일 하단 메뉴">
+    <button class="mobile-nav-btn active" data-mobile-nav="write" type="button">
+      <span class="nav-ico" aria-hidden="true">✍️</span>
+      <span>집필</span>
+    </button>
+    <button class="mobile-nav-btn" data-mobile-nav="books" type="button">
+      <span class="nav-ico" aria-hidden="true">📂</span>
+      <span>책</span>
+    </button>
+    <button class="mobile-nav-btn" data-mobile-nav="backup" type="button">
+      <span class="nav-ico" aria-hidden="true">☁️</span>
+      <span>백업</span>
+    </button>
+    <button class="mobile-nav-btn" data-mobile-nav="theme" type="button">
+      <span class="nav-ico" aria-hidden="true">🎨</span>
+      <span>테마</span>
+    </button>
+  </nav>
 </div>
 
 <!-- 테마 팝오버 -->
@@ -469,7 +508,7 @@
             <label>저장 폴더 (선택 · 비워 두면 books\책제목에 자동 생성)</label>
             <div class="field-row">
               <input class="field-input" id="newBookFolderInput" type="text" style="flex:1;" placeholder="비워 두면 자동으로 생성됩니다">
-              <button class="btn-secondary" id="pickNewBookFolderBtn" type="button">폴더 선택</button>
+              <button class="btn-secondary desktop-only" id="pickNewBookFolderBtn" type="button">폴더 선택</button>
             </div>
           </div>
           <div>
@@ -482,7 +521,7 @@
         <h3>기존 책 공방 열기</h3>
         <div class="field-row">
           <input class="field-input" id="openBookFolderInput" type="text" style="flex:1;" placeholder="book.json이 들어 있는 폴더 경로">
-          <button class="btn-secondary" id="pickOpenBookFolderBtn" type="button">폴더 선택</button>
+          <button class="btn-secondary desktop-only" id="pickOpenBookFolderBtn" type="button">폴더 선택</button>
           <button class="btn-primary" id="openBookConfirmBtn" type="button">열기</button>
         </div>
         <div id="recentBooksList" class="list-scroll" style="margin-top:8px;"></div>
@@ -703,9 +742,9 @@
     </div>
     <div class="modal-body">
       <div style="font-size:13.5px; line-height:1.65; color:var(--text);">
-        Google 계정으로 로그인하면 원고가 안전하게 자동 백업되고, 다른 PC에서도 바로 이어 쓸 수 있습니다.
+        Google 계정으로 로그인하면 원고가 안전하게 자동 백업되고, PC와 모바일 어디서나 바로 이어 쓸 수 있습니다.
       </div>
-      <label class="search-opt" style="margin-top:4px;">
+      <label class="search-opt" id="startupPublicPcLabel" style="margin-top:4px;">
         <input id="startupPublicPcChk" type="checkbox"> 공용 PC 모드 (창 닫을 때 자동 백업 후 로그아웃 · 기록 삭제)
       </label>
     </div>
@@ -780,6 +819,12 @@
     </div>
   </div>
 </div>
+
+<!-- 모바일 집중 모드 해제 버튼 & 오버레이 딤 -->
+<button class="mobile-focus-exit mobile-only hidden" id="mobileFocusExitBtn" type="button" title="집중 모드 해제">
+  <span>⛶</span><span>나가기</span>
+</button>
+<div class="mobile-dim mobile-only hidden" id="mobileDim"></div>
 
 <!-- 토스트 -->
 <div class="toast-stack" id="toastContainer"></div>

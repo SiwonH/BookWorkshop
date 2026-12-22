@@ -10,6 +10,7 @@ from typing import Any
 
 from app import APP_VERSION
 from app.export_store import HAS_DOCX
+from app.gdrive_client import parse_client_secret_json
 from app.main import JsApiProxy, WorkshopAPI
 
 _STATE_LOCK = threading.RLock()
@@ -32,7 +33,11 @@ def get_android_platform_info() -> dict[str, Any]:
     }
 
 
-def init_android_backend(files_dir: str, browser_opener: Any = None) -> str:
+def init_android_backend(
+    files_dir: str,
+    browser_opener: Any = None,
+    bundled_client_secret_json: str | None = None,
+) -> str:
     """Initialize WorkshopAPI singleton rooted at Android app-private filesDir."""
     global _API_INSTANCE, _PROXY_INSTANCE, _EXPOSED_METHODS
     with _STATE_LOCK:
@@ -41,6 +46,7 @@ def init_android_backend(files_dir: str, browser_opener: Any = None) -> str:
                 "ok": True,
                 "already_initialized": True,
                 **get_android_platform_info(),
+                "oauth_configured": _API_INSTANCE.gdrive_auth.has_client(),
                 "method_count": len(_EXPOSED_METHODS),
             })
 
@@ -60,6 +66,13 @@ def init_android_backend(files_dir: str, browser_opener: Any = None) -> str:
             app_mode="android",
             browser_opener=opener_fn,
         )
+        if bundled_client_secret_json and str(bundled_client_secret_json).strip() and not api.gdrive_auth.has_client():
+            try:
+                parsed = json.loads(str(bundled_client_secret_json))
+                cid, csec = parse_client_secret_json(parsed)
+                api.gdrive_auth.save_client(cid, csec)
+            except (ValueError, json.JSONDecodeError, OSError):
+                pass
         proxy = JsApiProxy(api)
         exposed = {
             name: getattr(proxy, name)
@@ -73,6 +86,7 @@ def init_android_backend(files_dir: str, browser_opener: Any = None) -> str:
         return _dumps({
             "ok": True,
             **get_android_platform_info(),
+            "oauth_configured": api.gdrive_auth.has_client(),
             "global_dir": str(global_dir),
             "books_dir": str(books_dir),
             "method_count": len(exposed),

@@ -93,7 +93,19 @@ with tempfile.TemporaryDirectory() as tmp:
     sh = json.loads(android_bridge.shutdown_android_backend())
     assert sh["ok"] is True, sh
 
-    print(json.dumps({"ok": True, "exported": fmts, "docx_error": exp_docx["error"]}, ensure_ascii=False))
+# Test Method A bundled OAuth secret injection into Android backend
+fake_secret = json.dumps({"installed": {"client_id": "demo-client-id.apps.googleusercontent.com", "client_secret": "demo-secret"}})
+with tempfile.TemporaryDirectory() as tmp2:
+    init2 = json.loads(android_bridge.init_android_backend(tmp2, opener, fake_secret))
+    assert init2["ok"] is True, init2
+    assert init2["oauth_configured"] is True, init2
+    boot2 = json.loads(android_bridge.dispatch_api("get_bootstrap", "[]"))
+    assert boot2["gdrive_status"]["oauth_configured"] is True, boot2
+    assert boot2["gdrive_status"]["signed_in"] is False, boot2
+    sh2 = json.loads(android_bridge.shutdown_android_backend())
+    assert sh2["ok"] is True, sh2
+
+print(json.dumps({"ok": True, "exported": fmts, "docx_error": exp_docx["error"], "oauth_injected": True}, ensure_ascii=False))
 """
         proc = subprocess.run(
             [sys.executable, "-c", probe_code, str(ROOT_DIR)],
@@ -104,6 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
         self.assertEqual(proc.returncode, 0, f"Headless Android probe failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
         data = json.loads(proc.stdout.strip().splitlines()[-1])
         self.assertTrue(data["ok"])
+        self.assertTrue(data["oauth_injected"])
         self.assertEqual(data["exported"], ["epub", "md", "txt"])
 
     def test_js_android_bridge_base64_and_back_button(self) -> None:
@@ -177,9 +190,10 @@ class MockNode {
 }
 
 const byId = {};
+const hasHidden = config.hasHidden;
 for (const id of config.htmlIds) {
   const el = new MockNode("div", id);
-  if (config.hasHidden[id]) el.classList.add("hidden");
+  if (hasHidden[id]) el.classList.add("hidden");
   byId[id] = el;
 }
 
@@ -211,7 +225,7 @@ const mockBoot = {
   has_book: true,
   book_dir: "/data/user/0/com.bookworkshop.android/files/books/테스트",
   last_scene_id: "sc_1",
-  gdrive_status: { oauth_configured: false, signed_in: false, available: false },
+  gdrive_status: { oauth_configured: true, signed_in: false, available: false },
   book: {
     title: "모바일 단행본",
     author: "작가",
@@ -262,6 +276,13 @@ const sandbox = {
           indents: [0, 0],
         };
       }
+      if (method === "apply_operation") {
+        resp = {
+          ok: true,
+          conflict: false,
+          state: { revision: 2, disk_revision: 1, dirty: true, metrics: { with_spaces: 12, without_spaces: 10, lines: 2, paragraphs: 2 } },
+        };
+      }
       const b64 = Buffer.from(JSON.stringify(resp), "utf8").toString("base64");
       setTimeout(() => sandbox.BW._onAndroidResultBase64(reqId, b64), 5);
     },
@@ -279,11 +300,37 @@ for (const rel of config.scripts) {
 
 (async () => {
   for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
-  await new Promise((r) => setTimeout(r, 80));
+  await new Promise((r) => setTimeout(r, 520));
+
+  const startupLoginAutoOpened = !byId.googleLoginModal.classList.contains("hidden");
+  const backClosedLoginModal = sandbox.BW.app.handleAndroidBack();
+  const loginModalHiddenAfterBack = byId.googleLoginModal.classList.contains("hidden");
 
   byId.bookModal.classList.remove("hidden");
   const backClosedModal = sandbox.BW.app.handleAndroidBack();
   const modalHiddenAfterBack = byId.bookModal.classList.contains("hidden");
+
+  await byId.focusModeBtn.dispatchEvent({ type: "click" });
+  const focusOn = bodyNode.classList.contains("focus-mode") && !byId.mobileFocusExitBtn.classList.contains("hidden");
+  const backExitedFocus = sandbox.BW.app.handleAndroidBack();
+  const focusOff = !bodyNode.classList.contains("focus-mode") && byId.mobileFocusExitBtn.classList.contains("hidden");
+
+  sandbox.BW._onAndroidImeChanged(true);
+  const kbdOpenClassAdded = bodyNode.classList.contains("kbd-open") && !byId.mobileKbdBar.classList.contains("hidden");
+  await byId.kbdQuoteBtn.dispatchEvent({ type: "click" });
+  await byId.kbdDashBtn.dispatchEvent({ type: "click" });
+  await byId.kbdIndentBtn.dispatchEvent({ type: "click" });
+  await byId.kbdUndoBtn.dispatchEvent({ type: "click" });
+  await byId.kbdLockBtn.dispatchEvent({ type: "click" });
+  const kbdLockedOn = sandbox.BW.editor.isManuscriptLocked();
+  await byId.kbdLockBtn.dispatchEvent({ type: "click" });
+  const kbdLockedOff = !sandbox.BW.editor.isManuscriptLocked();
+  sandbox.BW._onAndroidImeChanged(false);
+  const kbdOpenClassRemoved = !bodyNode.classList.contains("kbd-open") && byId.mobileKbdBar.classList.contains("hidden");
+
+  sandbox.BW.app.switchView("backup");
+  const backReturnedFromBackup = sandbox.BW.app.handleAndroidBack();
+  const backToWrite = sandbox.BW.state.activeView === "write";
   const backNothingLeft = sandbox.BW.app.handleAndroidBack();
 
   process.stdout.write(JSON.stringify({
@@ -291,8 +338,20 @@ for (const rel of config.scripts) {
     platform: sandbox.BW.platform,
     hasAndroidBodyClass: bodyNode.classList.contains("platform-android"),
     invoked,
+    startupLoginAutoOpened,
+    backClosedLoginModal,
+    loginModalHiddenAfterBack,
     backClosedModal,
     modalHiddenAfterBack,
+    focusOn,
+    backExitedFocus,
+    focusOff,
+    kbdOpenClassAdded,
+    kbdLockedOn,
+    kbdLockedOff,
+    kbdOpenClassRemoved,
+    backReturnedFromBackup,
+    backToWrite,
     backNothingLeft,
     editorContent: sandbox.BW.editor.getCurrentSceneId(),
   }));
@@ -318,8 +377,20 @@ for (const rel of config.scripts) {
             self.assertIn("get_bootstrap", data["invoked"])
             self.assertIn("open_scene", data["invoked"])
             self.assertEqual(data["editorContent"], "sc_1")
+            self.assertTrue(data["startupLoginAutoOpened"])
+            self.assertTrue(data["backClosedLoginModal"])
+            self.assertTrue(data["loginModalHiddenAfterBack"])
             self.assertTrue(data["backClosedModal"])
             self.assertTrue(data["modalHiddenAfterBack"])
+            self.assertTrue(data["focusOn"])
+            self.assertTrue(data["backExitedFocus"])
+            self.assertTrue(data["focusOff"])
+            self.assertTrue(data["kbdOpenClassAdded"])
+            self.assertTrue(data["kbdLockedOn"])
+            self.assertTrue(data["kbdLockedOff"])
+            self.assertTrue(data["kbdOpenClassRemoved"])
+            self.assertTrue(data["backReturnedFromBackup"])
+            self.assertTrue(data["backToWrite"])
             self.assertFalse(data["backNothingLeft"])
 
     def test_android_project_structure_and_xml_validity(self) -> None:
@@ -353,8 +424,22 @@ for (const rel of config.scripts) {
         app_gradle = (ANDROID_DIR / "app" / "build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn("syncBookWorkshopPython", app_gradle)
         self.assertIn("syncBookWorkshopWebAssets", app_gradle)
+        self.assertIn("prepareAndroidOAuthAsset", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
+
+        main_kt = (
+            ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "MainActivity.kt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("WindowInsetsCompat.CONSUMED", main_kt)
+        self.assertIn("_onAndroidImeChanged", main_kt)
+        self.assertIn("hideKeyboard", main_kt)
+        self.assertIn("setSystemBarColor", main_kt)
+        self.assertIn("oauth_client_secret.json", main_kt)
+
+        wf_yml = (ROOT_DIR / ".github" / "workflows" / "build-android.yml").read_text(encoding="utf-8")
+        self.assertIn("CLIENT_SECRET_JSON", wf_yml)
+        self.assertIn("OAUTH_ARG", wf_yml)
 
         nsc = (ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "network_security_config.xml").read_text(encoding="utf-8")
         self.assertIn("timestamp.digicert.com", nsc)

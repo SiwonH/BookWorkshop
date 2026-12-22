@@ -240,7 +240,7 @@
 
     $("gdriveLoginBtn")?.addEventListener("click", async () => {
       const btn = $("gdriveLoginBtn");
-      const publicPc = Boolean($("gdrivePublicPcChk")?.checked);
+      const publicPc = BW.state.appMode === "android" ? false : Boolean($("gdrivePublicPcChk")?.checked);
       if (btn) {
         btn.disabled = true;
         btn.textContent = "브라우저 로그인 대기 중…";

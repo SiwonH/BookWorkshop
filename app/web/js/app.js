@@ -5,6 +5,26 @@
   const BW = window.BW;
   const { $, escapeHtml, formatNumber, formatRelativeTime, showToast } = BW.util;
 
+  function isMobileUi() {
+    if (document.body?.classList?.contains("platform-android")) return true;
+    return Boolean(typeof window.matchMedia === "function" && window.matchMedia("(max-width: 720px)")?.matches);
+  }
+
+  function syncAndroidSystemBars() {
+    if (!BW.android || typeof BW.android.setSystemBarColor !== "function") return;
+    if (typeof window.getComputedStyle !== "function") return;
+    try {
+      const styles = window.getComputedStyle(document.documentElement);
+      const isFocus = document.body.classList.contains("focus-mode") && isMobileUi();
+      const rawColor = (isFocus ? styles.getPropertyValue("--paper") : styles.getPropertyValue("--surface")) || "";
+      const color = rawColor.trim();
+      const isDark = (document.documentElement.getAttribute("data-theme") || "light") === "dark";
+      if (color) BW.android.setSystemBarColor(color, isDark);
+    } catch (_err) {
+      // Ignore on unsupported hosts
+    }
+  }
+
   function applyTheme(theme, palette) {
     const html = document.documentElement;
     if (theme) html.setAttribute("data-theme", theme);
@@ -16,6 +36,7 @@
     document.querySelectorAll("#themePaletteGrid .palette-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.palette === curPalette);
     });
+    syncAndroidSystemBars();
   }
 
   function applyEditorPrefsToCss(prefs) {
@@ -31,9 +52,16 @@
   }
 
   function switchView(viewName) {
+    if (viewName !== "write" && document.body.classList.contains("focus-mode")) {
+      toggleFocusMode();
+    }
+    closeMobileOverlays();
     BW.state.activeView = viewName;
     document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === viewName);
+    });
+    document.querySelectorAll("#mobileBottomNav .mobile-nav-btn[data-mobile-nav]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mobileNav === viewName);
     });
     $("viewWrite")?.classList.toggle("hidden", viewName !== "write");
     $("viewPublish")?.classList.toggle("hidden", viewName !== "publish");
@@ -110,6 +138,14 @@
     BW.state.bookDir = data.book_dir || "";
     BW.state.appVersion = data.app_version || "1.0.0";
     BW.state.appMode = data.app_mode || "normal";
+    if (BW.state.appMode === "android") {
+      document.body.classList.add("platform-android");
+      document.querySelectorAll('.pub-fmt-chk[value="docx"]').forEach((chk) => {
+        chk.checked = false;
+        chk.disabled = true;
+      });
+      $("desktopUpdateCard")?.classList.add("hidden");
+    }
     BW.state.appState = data.app_state || BW.state.appState;
     applyTheme(BW.state.appState.theme, BW.state.appState.palette);
     if ($("tsaEnabledToggle")) {
@@ -175,13 +211,36 @@
 
   let _syncSidebarArrows = () => {};
 
+  function syncMobileDim() {
+    const dim = $("mobileDim");
+    if (!dim) return;
+    const workspace = $("workspace");
+    const moreMenu = $("moreMenu");
+    const themePop = $("themePopover");
+    const hasOverlay = isMobileUi() && Boolean(
+      workspace?.classList?.contains("overlay-left") ||
+      workspace?.classList?.contains("overlay-right") ||
+      moreMenu?.classList?.contains("open") ||
+      (themePop && !themePop.classList.contains("hidden"))
+    );
+    dim.classList.toggle("hidden", !hasOverlay);
+  }
+
   function closeMobileOverlays() {
     const workspace = $("workspace");
-    if (!workspace) return false;
-    const hadOverlay = workspace.classList.contains("overlay-left") || workspace.classList.contains("overlay-right");
-    workspace.classList.remove("overlay-left", "overlay-right");
+    const moreMenu = $("moreMenu");
+    const themePop = $("themePopover");
+    const hadWorkspace = Boolean(
+      workspace && (workspace.classList.contains("overlay-left") || workspace.classList.contains("overlay-right"))
+    );
+    const hadMore = Boolean(moreMenu && moreMenu.classList.contains("open"));
+    const hadTheme = Boolean(themePop && !themePop.classList.contains("hidden"));
+    workspace?.classList?.remove("overlay-left", "overlay-right");
+    moreMenu?.classList?.remove("open");
+    themePop?.classList?.add("hidden");
     _syncSidebarArrows();
-    return hadOverlay;
+    syncMobileDim();
+    return hadWorkspace || hadMore || hadTheme;
   }
 
   function handleAndroidBack() {
@@ -208,11 +267,13 @@
     const themePop = $("themePopover");
     if (themePop && !themePop.classList.contains("hidden")) {
       themePop.classList.add("hidden");
+      syncMobileDim();
       return true;
     }
     const moreMenu = $("moreMenu");
     if (moreMenu && moreMenu.classList.contains("open")) {
       moreMenu.classList.remove("open");
+      syncMobileDim();
       return true;
     }
     const ctxMenu = $("editorContextMenu");
@@ -221,6 +282,19 @@
       return true;
     }
     if (closeMobileOverlays()) return true;
+    const searchBar = $("searchBar");
+    if (searchBar && !searchBar.classList.contains("hidden")) {
+      BW.editor?.closeSearchBar?.();
+      return true;
+    }
+    if (document.body.classList.contains("focus-mode")) {
+      toggleFocusMode();
+      return true;
+    }
+    if (BW.state.activeView && BW.state.activeView !== "write") {
+      switchView("write");
+      return true;
+    }
     return false;
   }
 
@@ -273,18 +347,47 @@
     syncArrows();
   }
 
+  function setMobileKeyboardOpen(isOpen) {
+    const open = Boolean(isOpen);
+    document.body.classList.toggle("kbd-open", open);
+    const kbdBar = $("mobileKbdBar");
+    if (kbdBar) {
+      kbdBar.classList.toggle("hidden", !open || document.body.classList.contains("focus-mode"));
+    }
+    if (open) {
+      closeMobileOverlays();
+      requestAnimationFrame(() => BW.editor?.revealCaret?.());
+      setTimeout(() => BW.editor?.revealCaret?.(), 140);
+    }
+  }
+
   function toggleFocusMode() {
     const turningOn = !document.body.classList.contains("focus-mode");
+    const mobile = isMobileUi();
     if (turningOn) {
-      const header = document.querySelector(".editor-header");
-      const rightGap = header ? Math.max(0, Math.round(window.innerWidth - header.getBoundingClientRect().right)) : 0;
-      document.documentElement.style.setProperty("--focus-header-right-offset", `${rightGap}px`);
+      if (mobile) {
+        closeMobileOverlays();
+        BW.editor?.closeSearchBar?.();
+      } else {
+        const header = document.querySelector(".editor-header");
+        const rightGap = header ? Math.max(0, Math.round(window.innerWidth - header.getBoundingClientRect().right)) : 0;
+        document.documentElement.style.setProperty("--focus-header-right-offset", `${rightGap}px`);
+      }
     } else {
       document.documentElement.style.setProperty("--focus-header-right-offset", "0px");
     }
     const on = document.body.classList.toggle("focus-mode");
     $("focusModeBtn")?.classList.toggle("active", on);
-    if (on) showToast("집중 모드 켜짐 (Esc 또는 Ctrl+Shift+F로 해제)");
+    $("mobileFocusExitBtn")?.classList.toggle("hidden", !(on && mobile));
+    $("mobileKbdBar")?.classList.toggle("hidden", !document.body.classList.contains("kbd-open") || on);
+    syncAndroidSystemBars();
+    if (on) {
+      showToast(
+        mobile
+          ? "집중 모드 켜짐 (우측 상단 ⛶ 또는 뒤로가기로 해제)"
+          : "집중 모드 켜짐 (Esc 또는 Ctrl+Shift+F로 해제)"
+      );
+    }
   }
 
   function openPrefsModal() {
@@ -396,13 +499,119 @@
     const moreMenu = $("moreMenu");
     $("moreBtn")?.addEventListener("click", (e) => {
       e.stopPropagation();
+      const willOpen = !moreMenu?.classList?.contains("open");
+      if (isMobileUi() && willOpen) {
+        $("workspace")?.classList?.remove("overlay-left", "overlay-right");
+        themePop?.classList?.add("hidden");
+      }
       moreMenu?.classList.toggle("open");
+      syncMobileDim();
     });
+
+    // Mobile drawer / sheet / bottom nav / focus exit / keyboard toolbar
+    $("mobileTreeBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const ws = $("workspace");
+      if (!ws) return;
+      moreMenu?.classList?.remove("open");
+      themePop?.classList?.add("hidden");
+      ws.classList.toggle("overlay-left");
+      ws.classList.remove("overlay-right");
+      _syncSidebarArrows();
+      syncMobileDim();
+    });
+    $("mobileInspBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const ws = $("workspace");
+      if (!ws) return;
+      moreMenu?.classList?.remove("open");
+      themePop?.classList?.add("hidden");
+      ws.classList.toggle("overlay-right");
+      ws.classList.remove("overlay-left");
+      _syncSidebarArrows();
+      syncMobileDim();
+    });
+    $("mobileInspCloseBtn")?.addEventListener("click", closeMobileOverlays);
+    $("mobileDim")?.addEventListener("click", closeMobileOverlays);
+    $("mobileFocusExitBtn")?.addEventListener("click", () => {
+      if (document.body.classList.contains("focus-mode")) toggleFocusMode();
+    });
+    $("menuMobileFocusBtn")?.addEventListener("click", () => {
+      closeMobileOverlays();
+      toggleFocusMode();
+    });
+    $("menuMobileLockBtn")?.addEventListener("click", () => {
+      closeMobileOverlays();
+      BW.editor?.toggleManuscriptLock?.();
+    });
+    $("menuMobileReplayBtn")?.addEventListener("click", () => {
+      closeMobileOverlays();
+      $("replayBtn")?.click?.();
+    });
+    $("menuMobileCopyAllBtn")?.addEventListener("click", async () => {
+      closeMobileOverlays();
+      await BW.editor?.copyCurrentSceneAll?.();
+    });
+    $("menuMobilePublishBtn")?.addEventListener("click", () => {
+      closeMobileOverlays();
+      switchView("publish");
+    });
+
+    document.querySelectorAll("#mobileBottomNav .mobile-nav-btn[data-mobile-nav]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const nav = btn.dataset.mobileNav;
+        if (nav === "theme") {
+          const willOpen = Boolean(themePop?.classList?.contains("hidden"));
+          $("workspace")?.classList?.remove("overlay-left", "overlay-right");
+          moreMenu?.classList?.remove("open");
+          themePop?.classList?.toggle("hidden", !willOpen);
+          syncMobileDim();
+          return;
+        }
+        if (nav === "books") {
+          closeMobileOverlays();
+          $("bookModal")?.classList.remove("hidden");
+          const st = await BW.api.callApi("get_backup_status");
+          if (st?.ok && st.status?.signed_in) {
+            await loadRemoteBooks();
+          }
+          return;
+        }
+        switchView(nav);
+      });
+    });
+
+    // Keep soft keyboard focused when tapping quick toolbar actions
+    ["kbdIndentBtn", "kbdUndoBtn", "kbdQuoteBtn", "kbdDashBtn", "kbdLockBtn"].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.addEventListener("pointerdown", (e) => e.preventDefault());
+      btn.addEventListener("mousedown", (e) => e.preventDefault());
+    });
+    $("kbdIndentBtn")?.addEventListener("click", () => BW.editor?.adjustIndent?.(1));
+    $("kbdUndoBtn")?.addEventListener("click", () => BW.editor?.undo?.());
+    $("kbdQuoteBtn")?.addEventListener("click", () => BW.editor?.insertPair?.("“", "”"));
+    $("kbdDashBtn")?.addEventListener("click", () => BW.editor?.insertTextAtCursor?.("—"));
+    $("kbdLockBtn")?.addEventListener("click", () => BW.editor?.toggleManuscriptLock?.());
+    $("kbdHideBtn")?.addEventListener("click", () => {
+      $("manuscriptEditor")?.blur?.();
+      BW.android?.hideKeyboard?.();
+    });
+
+    if (!window.BookWorkshopAndroid && window.visualViewport && typeof window.visualViewport.addEventListener === "function") {
+      window.visualViewport.addEventListener("resize", () => {
+        if (!isMobileUi()) return;
+        const delta = (window.innerHeight || 0) - (window.visualViewport.height || 0);
+        setMobileKeyboardOpen(delta > 140);
+      });
+    }
 
     document.addEventListener("click", (e) => {
       if (!e.target.closest("#moreBtn, #moreMenu")) moreMenu?.classList.remove("open");
-      if (!e.target.closest("#themeToggleRailBtn, #themePopover")) themePop?.classList.add("hidden");
+      if (!e.target.closest("#themeToggleRailBtn, #themePopover, [data-mobile-nav='theme']")) themePop?.classList.add("hidden");
       if (!e.target.closest("#editorContextMenu")) $("editorContextMenu")?.classList.add("hidden");
+      syncMobileDim();
     });
 
     // Modal close buttons & backdrop click-to-close
@@ -677,7 +886,7 @@
     $("closeGoogleLoginModalBtn")?.addEventListener("click", dismissStartupLoginModal);
     $("startupGoogleLoginBtn")?.addEventListener("click", async () => {
       const btn = $("startupGoogleLoginBtn");
-      const publicPc = Boolean($("startupPublicPcChk")?.checked);
+      const publicPc = BW.state.appMode === "android" ? false : Boolean($("startupPublicPcChk")?.checked);
       if (btn) {
         btn.disabled = true;
         btn.textContent = "브라우저 로그인 대기 중…";
@@ -873,7 +1082,7 @@
         return;
       }
       await checkRemoteSyncAndPrompt();
-      if (boot.app_state?.auto_check_updates && boot.app_state?.github_repo) {
+      if (boot.app_mode !== "android" && boot.app_state?.auto_check_updates && boot.app_state?.github_repo) {
         await BW.backup?.checkForUpdates?.(true);
       }
     } catch (_err) {
@@ -954,6 +1163,7 @@
     applyBootstrapPayload,
     switchView,
     closeMobileOverlays,
+    setMobileKeyboardOpen,
     handleAndroidBack,
     reloadFromBackend: async () => {
       const boot = await BW.api.callApi("get_bootstrap");

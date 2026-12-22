@@ -39,8 +39,25 @@ jobs:
         with:
           gradle-version: "8.10.2"
 
+      - name: Prepare optional OAuth client secret for build
+        env:
+          CLIENT_SECRET_JSON: ${{ secrets.CLIENT_SECRET_JSON }}
+        run: |
+          if [ -n "$CLIENT_SECRET_JSON" ]; then
+            printf '%s' "$CLIENT_SECRET_JSON" > "$RUNNER_TEMP/client_secret.json"
+            echo "OAUTH_ARG=-PclientSecretFile=$RUNNER_TEMP/client_secret.json" >> "$GITHUB_ENV"
+            echo "OAuth client secret configured for APK build."
+          else
+            echo "OAUTH_ARG=" >> "$GITHUB_ENV"
+            echo "OAuth client secret not set; building without bundled OAuth config."
+          fi
+
       - name: Build Debug APK (Chaquopy)
-        run: gradle -p android assembleDebug --stacktrace -PchaquopyBuildPython="$(which python3)"
+        run: gradle -p android assembleDebug --stacktrace -PchaquopyBuildPython="$(which python3)" $OAUTH_ARG
+
+      - name: Clean temporary OAuth client secret
+        if: always()
+        run: rm -f "$RUNNER_TEMP/client_secret.json"
 
       - name: Upload Android Debug APK artifact
         uses: actions/upload-artifact@v4

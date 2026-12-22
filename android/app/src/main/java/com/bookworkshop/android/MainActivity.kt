@@ -1,6 +1,7 @@
 package com.bookworkshop.android
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -10,6 +11,7 @@ import android.os.Looper
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -24,6 +26,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewAssetLoader
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
@@ -35,13 +38,14 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val workerExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val workerExecutor: ExecutorService = Executors.newFixedThreadPool(4)
 
     private lateinit var rootContainer: FrameLayout
     private lateinit var loadingView: LinearLayout
     private lateinit var statusTextView: TextView
     private var webView: WebView? = null
     private var bridgeModule: PyObject? = null
+    private var lastImeVisible: Boolean = false
 
     private lateinit var backCallback: OnBackPressedCallback
 
@@ -84,6 +88,39 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+        @JavascriptInterface
+        fun hideKeyboard() {
+            mainHandler.post {
+                try {
+                    WindowInsetsControllerCompat(window, rootContainer).hide(WindowInsetsCompat.Type.ime())
+                } catch (_: Exception) {
+                }
+                try {
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(rootContainer.windowToken, 0)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        @JavascriptInterface
+        fun setSystemBarColor(bgHex: String, isDark: Boolean) {
+            mainHandler.post {
+                try {
+                    val color = Color.parseColor(bgHex)
+                    rootContainer.setBackgroundColor(color)
+                    window.statusBarColor = color
+                    window.navigationBarColor = color
+                    WindowInsetsControllerCompat(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !isDark
+                        isAppearanceLightNavigationBars = !isDark
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -118,9 +155,14 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > sysBars.bottom
             val bottom = maxOf(sysBars.bottom, ime.bottom)
             view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottom)
-            insets
+            if (imeVisible != lastImeVisible) {
+                lastImeVisible = imeVisible
+                notifyWebImeState(imeVisible)
+            }
+            WindowInsetsCompat.CONSUMED
         }
 
         setContentView(rootContainer)
@@ -148,6 +190,25 @@ class MainActivity : AppCompatActivity() {
         bootPythonBackend()
     }
 
+    private fun notifyWebImeState(imeVisible: Boolean) {
+        mainHandler.post {
+            webView?.evaluateJavascript(
+                "window.BW && window.BW._onAndroidImeChanged && window.BW._onAndroidImeChanged($imeVisible);",
+                null,
+            )
+        }
+    }
+
+    private fun readOptionalOAuthAsset(): String? {
+        return try {
+            assets.open("oauth_client_secret.json")
+                .bufferedReader(StandardCharsets.UTF_8)
+                .use { it.readText() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun bootPythonBackend() {
         workerExecutor.execute {
             try {
@@ -156,7 +217,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 val py = Python.getInstance()
                 val mod = py.getModule("app.android_bridge")
-                mod.callAttr("init_android_backend", filesDir.absolutePath, AndroidBrowserOpener())
+                val bundledSecret = readOptionalOAuthAsset()
+                mod.callAttr("init_android_backend", filesDir.absolutePath, AndroidBrowserOpener(), bundledSecret)
                 bridgeModule = mod
                 mainHandler.post { setupAndShowWebView() }
             } catch (exc: Exception) {

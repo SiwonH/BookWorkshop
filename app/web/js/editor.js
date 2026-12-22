@@ -184,8 +184,12 @@
     }
     if (!rect) return;
     const boxRect = scrollBox.getBoundingClientRect();
-    const topMargin = 48;
-    const bottomMargin = Math.max(160, Math.round(boxRect.height * 0.28));
+    const isMobile = Boolean(
+      document.body?.classList?.contains("platform-android") ||
+      (typeof window.innerWidth === "number" && window.innerWidth <= 720)
+    );
+    const topMargin = isMobile ? 20 : 48;
+    const bottomMargin = isMobile ? 28 : Math.max(160, Math.round(boxRect.height * 0.28));
     if (rect.bottom > boxRect.bottom - bottomMargin) {
       scrollBox.scrollTop += rect.bottom - (boxRect.bottom - bottomMargin);
     } else if (rect.top < boxRect.top + topMargin) {
@@ -579,6 +583,84 @@
     }
   }
 
+  function undoLastEdit(showEmptyToast = false) {
+    if (editorState.manuscriptLocked) {
+      showToast("원고가 잠겨 있습니다 (Alt+L)", "error");
+      return false;
+    }
+    if (!editorState.undoStack.length) {
+      if (showEmptyToast) showToast("실행 취소할 내역이 없습니다.");
+      return false;
+    }
+    const cur = currentSnapshot();
+    const snap = editorState.undoStack.pop();
+    editorState.redoStack.push(cur);
+    applySnapshot(snap);
+    return true;
+  }
+
+  function adjustIndent(delta = 1) {
+    if (!editorState.sceneId) return false;
+    if (editorState.manuscriptLocked) {
+      showToast("원고가 잠겨 있습니다 (Alt+L)", "error");
+      return false;
+    }
+    if (editorState.isComposing) return false;
+    const val = editorPlainText();
+    const { start, end } = selectionOffsets();
+    const startLine = val.slice(0, start).split("\n").length - 1;
+    let endLine = val.slice(0, end).split("\n").length - 1;
+    if (end > start && val[end - 1] === "\n") endLine = Math.max(startLine, endLine - 1);
+    const levels = normalizedLineIndents(val, editorState.lineIndents);
+    const step = delta < 0 ? -1 : 1;
+    const changed = levels.slice(startLine, endLine + 1).some((lv) => (step < 0 ? lv > 0 : lv < 8));
+    if (!changed) return false;
+    pushUndoSnapshot();
+    for (let i = startLine; i <= endLine; i += 1) {
+      levels[i] = Math.max(0, Math.min(8, levels[i] + step));
+    }
+    renderSingleEditor(val, levels, start, end);
+    scheduleLineIndentSave();
+    return true;
+  }
+
+  function insertPairAtCursor(openStr, closeStr) {
+    if (editorState.manuscriptLocked) {
+      showToast("원고가 잠겨 있습니다.", "error");
+      return;
+    }
+    const open = String(openStr || "");
+    const close = String(closeStr || "");
+    if (!open && !close) return;
+    if (BW.state.activeChapterContinuousId && editorState.activeChapterEditor) {
+      const local = editorState.activeChapterEditor;
+      const el = local.editorEl;
+      const { start, end } = selectionOffsets(el);
+      const val = editorPlainText(el);
+      const selected = val.slice(start, end);
+      const next = val.slice(0, start) + open + selected + close + val.slice(end);
+      const caret = selected ? start + open.length + selected.length + close.length : start + open.length;
+      renderLinesInto(el, next, local.lineIndents, caret, caret);
+      el.dispatchEvent(new Event("input"));
+      el.focus();
+      return;
+    }
+    if (!editorState.sceneId) return;
+    const val = editorPlainText();
+    const { start, end } = selectionOffsets();
+    const selected = val.slice(start, end);
+    const inserted = open + selected + close;
+    const levels = normalizedLineIndents(val, editorState.lineIndents);
+    const startLine = val.slice(0, start).split("\n").length - 1;
+    const endLine = val.slice(0, end).split("\n").length - 1;
+    const addedLines = inserted.split("\n").length - 1;
+    const inherit = BW.state.editorPrefs?.effective?.indent_on_enter ? (levels[startLine] || 0) : 0;
+    levels.splice(startLine + 1, Math.max(0, endLine - startLine), ...Array.from({ length: addedLines }, () => inherit));
+    const next = val.slice(0, start) + inserted + val.slice(end);
+    const caret = selected ? start + inserted.length : start + open.length;
+    commitEditorEdit(next, caret, caret, levels, true, { revealCaret: true });
+  }
+
   function toggleManuscriptLock() {
     editorState.manuscriptLocked = !editorState.manuscriptLocked;
     syncManuscriptLockDom();
@@ -586,6 +668,15 @@
     if (btn) {
       btn.textContent = editorState.manuscriptLocked ? "🔒" : "🔓";
       btn.classList.toggle("locked-active", editorState.manuscriptLocked);
+    }
+    const kbdLockBtn = $("kbdLockBtn");
+    if (kbdLockBtn) {
+      kbdLockBtn.textContent = editorState.manuscriptLocked ? "🔒 잠김" : "🔓 잠금";
+      kbdLockBtn.classList.toggle("active", editorState.manuscriptLocked);
+    }
+    const menuLockBtn = $("menuMobileLockBtn");
+    if (menuLockBtn) {
+      menuLockBtn.textContent = editorState.manuscriptLocked ? "🔒 잠금 해제" : "🔓 원고 잠금";
     }
     showToast(editorState.manuscriptLocked ? "원고가 잠겼습니다 (Alt+L)" : "원고 잠금이 해제되었습니다");
   }
@@ -1157,20 +1248,7 @@
       if (e.key === "Tab" && editorState.sceneId) {
         e.preventDefault();
         if (e.isComposing || editorState.isComposing) return;
-        const val = editorPlainText();
-        const { start, end } = selectionOffsets();
-        const startLine = val.slice(0, start).split("\n").length - 1;
-        let endLine = val.slice(0, end).split("\n").length - 1;
-        if (end > start && val[end - 1] === "\n") endLine = Math.max(startLine, endLine - 1);
-        const levels = normalizedLineIndents(val, editorState.lineIndents);
-        const changed = levels.slice(startLine, endLine + 1).some((lv) => (e.shiftKey ? lv > 0 : lv < 8));
-        if (!changed) return;
-        pushUndoSnapshot();
-        for (let i = startLine; i <= endLine; i += 1) {
-          levels[i] = Math.max(0, Math.min(8, levels[i] + (e.shiftKey ? -1 : 1)));
-        }
-        renderSingleEditor(val, levels, start, end);
-        scheduleLineIndentSave();
+        adjustIndent(e.shiftKey ? -1 : 1);
         return;
       }
 
@@ -1417,15 +1495,7 @@
     });
     $("ctxCopyAllBtn")?.addEventListener("click", async () => {
       $("editorContextMenu")?.classList.add("hidden");
-      if (!editorState.sceneId && !BW.state.activeChapterContinuousId) {
-        return showToast("먼저 복사할 씬을 선택하세요.");
-      }
-      const root = getActiveRoot();
-      const text = editorPlainText(root);
-      if (!text) return showToast("복사할 원고가 없습니다.");
-      const ok = await copyTextToClipboard(text);
-      if (!ok) return showToast("클립보드 복사에 실패했습니다.", "error");
-      showToast(`현재 씬 전문을 복사했습니다 (${formatNumber(countMetrics(text).with_spaces)}자)`, "success");
+      await copyCurrentSceneAll();
     });
     $("ctxCutBtn")?.addEventListener("click", async () => {
       $("editorContextMenu")?.classList.add("hidden");
@@ -1435,6 +1505,28 @@
       await copyTextToClipboard(val.slice(start, end));
       commitEditorEdit(val.slice(0, start) + val.slice(end), start, start, editorState.lineIndents, true);
     });
+  }
+
+  async function copyCurrentSceneAll() {
+    if (!editorState.sceneId && !BW.state.activeChapterContinuousId) {
+      showToast("먼저 복사할 씬을 선택하세요.");
+      return false;
+    }
+    const root = BW.state.activeChapterContinuousId && editorState.activeChapterEditor?.editorEl
+      ? editorState.activeChapterEditor.editorEl
+      : $("manuscriptEditor");
+    const text = editorPlainText(root);
+    if (!text) {
+      showToast("복사할 원고가 없습니다.");
+      return false;
+    }
+    const ok = await copyTextToClipboard(text);
+    if (!ok) {
+      showToast("클립보드 복사에 실패했습니다.", "error");
+      return false;
+    }
+    showToast(`현재 씬 전문을 복사했습니다 (${formatNumber(countMetrics(text).with_spaces)}자)`, "success");
+    return true;
   }
 
   function insertTextAtCursor(text) {
@@ -1473,6 +1565,12 @@
     isContinuousMode: () => Boolean(BW.state.activeChapterContinuousId),
     getActiveContinuousSceneId: () => editorState.activeChapterEditor?.sceneId || null,
     toggleManuscriptLock,
+    isManuscriptLocked: () => Boolean(editorState.manuscriptLocked),
+    undo: () => undoLastEdit(true),
+    adjustIndent,
+    insertPair: insertPairAtCursor,
+    copyCurrentSceneAll,
+    revealCaret: () => ensureCaretVisible($("manuscriptEditor")),
     moveSelectionToDrawer,
     openSearchBar,
     closeSearchBar,

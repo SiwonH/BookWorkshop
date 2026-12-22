@@ -21,6 +21,26 @@ val syncBookWorkshopWebAssets by tasks.registering(Sync::class) {
     into(layout.projectDirectory.dir("src/main/assets/web"))
 }
 
+val prepareAndroidOAuthAsset by tasks.registering {
+    description = "Optionally inject Google OAuth client JSON into generated build assets during CI builds"
+    val outDirProvider = layout.buildDirectory.dir("generated/oauthAssets")
+    outputs.dir(outDirProvider)
+    val secretPathProp = providers.gradleProperty("clientSecretFile").orNull
+    doLast {
+        val outDir = outDirProvider.get().asFile
+        if (outDir.exists()) {
+            outDir.deleteRecursively()
+        }
+        outDir.mkdirs()
+        if (!secretPathProp.isNullOrBlank()) {
+            val src = file(secretPathProp)
+            if (src.isFile) {
+                src.copyTo(outDir.resolve("oauth_client_secret.json"), overwrite = true)
+            }
+        }
+    }
+}
+
 android {
     namespace = "com.bookworkshop.android"
     compileSdk = 35
@@ -29,8 +49,8 @@ android {
         applicationId = "com.bookworkshop.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.2-android-proto"
+        versionCode = 2
+        versionName = "1.0.2-android-ui2"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -61,7 +81,7 @@ android {
 
     sourceSets {
         getByName("main") {
-            assets.srcDirs("src/main/assets")
+            assets.srcDirs("src/main/assets", layout.buildDirectory.dir("generated/oauthAssets"))
         }
     }
 }
@@ -79,7 +99,7 @@ chaquopy {
 }
 
 tasks.named("preBuild") {
-    dependsOn(syncBookWorkshopPython, syncBookWorkshopWebAssets)
+    dependsOn(syncBookWorkshopPython, syncBookWorkshopWebAssets, prepareAndroidOAuthAsset)
 }
 
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }.configureEach {
@@ -87,7 +107,7 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources"
 }
 
 tasks.matching { (it.name.startsWith("merge") || it.name.startsWith("generate")) && it.name.endsWith("Assets") }.configureEach {
-    dependsOn(syncBookWorkshopWebAssets)
+    dependsOn(syncBookWorkshopWebAssets, prepareAndroidOAuthAsset)
 }
 
 dependencies {
