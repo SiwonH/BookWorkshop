@@ -8,6 +8,126 @@
   let latestUpdateInfo = null;
   let promptedVersion = "";
   let updateInProgress = false;
+  let cachedInstallers = null;
+  let cachedInstallersRepo = null;
+  let activeQrUrl = "";
+
+  async function copyUrlToClipboard(url) {
+    const val = String(url || "").trim();
+    if (!val) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch (_err) {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const copied = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+      ta.remove();
+      return Boolean(copied);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function openQrDownloadModal(kind, item) {
+    if (!item || !item.download_url) return;
+    activeQrUrl = String(item.download_url);
+    const titleLabel = kind === "apk" ? "Android 설치 파일 (.apk)" : "Windows 설치 파일 (.exe)";
+    const sizeTxt = formatBytes(item.asset_size);
+    const metaParts = [item.tag || (item.version ? `v${item.version}` : ""), item.asset_name || ""];
+    if (sizeTxt) metaParts.push(sizeTxt);
+    if ($("qrModalTitle")) $("qrModalTitle").textContent = `📱 ${titleLabel}`;
+    if ($("qrModalSubtitle")) $("qrModalSubtitle").textContent = metaParts.filter(Boolean).join(" · ");
+    if ($("qrModalSvgBox")) {
+      $("qrModalSvgBox").innerHTML = item.qr_svg || '<div style="font-size:12px; color:#555;">QR 생성 실패</div>';
+    }
+    if ($("qrModalUrlText")) $("qrModalUrlText").textContent = activeQrUrl;
+    $("qrDownloadModal")?.classList.remove("hidden");
+  }
+
+  function renderInstallerDownloads(res) {
+    const box = $("installerDownloadsList");
+    if (!box) return;
+    if (!res || !res.ok) {
+      box.innerHTML = `<div style="font-size:12.5px; color:var(--danger);">${escapeHtml(res?.error || "설치 파일 목록을 불러오지 못했습니다.")}</div>`;
+      return;
+    }
+    if (!res.configured) {
+      box.innerHTML = '<div style="font-size:12.5px; color:var(--muted);">GitHub 저장소를 입력하고 저장하면 PC/Android 설치 링크와 QR 코드가 표시됩니다.</div>';
+      return;
+    }
+    const items = [
+      { kind: "exe", icon: "🪟", label: "Windows PC (.exe)", data: res.exe },
+      { kind: "apk", icon: "🤖", label: "Android 모바일 (.apk)", data: res.apk },
+    ];
+    const rows = items.map(({ kind, icon, label, data }) => {
+      if (!data || !data.download_url) {
+        return `
+          <div class="installer-row">
+            <div class="installer-row-info">
+              <strong>${icon} ${escapeHtml(label)}</strong>
+              <span class="installer-row-meta">릴리스에 등록된 파일이 아직 없습니다.</span>
+            </div>
+          </div>
+        `;
+      }
+      const sizeTxt = formatBytes(data.asset_size);
+      const meta = [data.tag || (data.version ? `v${data.version}` : ""), data.asset_name || "", sizeTxt].filter(Boolean).join(" · ");
+      return `
+        <div class="installer-row">
+          <div class="installer-row-info">
+            <strong>${icon} ${escapeHtml(label)}</strong>
+            <span class="installer-row-meta">${escapeHtml(meta)}</span>
+          </div>
+          <div class="installer-row-actions">
+            <button class="mini-btn accent installer-open-btn" type="button" data-kind="${kind}">⬇️ 다운로드</button>
+            <button class="mini-btn installer-copy-btn" type="button" data-kind="${kind}">🔗 링크 복사</button>
+            <button class="mini-btn installer-qr-btn" type="button" data-kind="${kind}">📱 QR</button>
+          </div>
+        </div>
+      `;
+    });
+    if (res.releases_url) {
+      rows.push(
+        `<div style="display:flex; justify-content:flex-end;">` +
+        `<button class="mini-btn installer-releases-btn" type="button">GitHub Releases 전체 보기 ›</button>` +
+        `</div>`
+      );
+    }
+    box.innerHTML = rows.join("");
+  }
+
+  async function loadInstallerDownloads(force = false) {
+    const repo = String(BW.state.appState?.github_repo || "").trim();
+    if (!force && cachedInstallers && cachedInstallersRepo === repo) {
+      renderInstallerDownloads(cachedInstallers);
+      return cachedInstallers;
+    }
+    const btn = $("refreshInstallersBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await BW.api.callApi("get_installer_downloads");
+      if (res && res.ok) {
+        cachedInstallers = res;
+        cachedInstallersRepo = repo;
+      }
+      renderInstallerDownloads(res);
+      return res;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
 
   function formatBytes(bytes) {
     const num = Number(bytes || 0);
@@ -230,6 +350,7 @@
     }
     const res = await BW.api.callApi("get_backup_status");
     renderStatus(res);
+    loadInstallerDownloads(false);
   }
 
   function bindBackupEvents() {
@@ -371,7 +492,56 @@
         BW.state.appState.auto_check_updates = res.auto_check_updates;
       }
       if ($("githubRepoInput")) $("githubRepoInput").value = res.github_repo || "";
+      cachedInstallers = null;
+      cachedInstallersRepo = null;
+      loadInstallerDownloads(true);
       showToast("업데이트 설정을 저장했습니다.", "success");
+    });
+
+    $("refreshInstallersBtn")?.addEventListener("click", () => loadInstallerDownloads(true));
+
+    $("installerDownloadsList")?.addEventListener("click", async (e) => {
+      const openBtn = e.target.closest(".installer-open-btn");
+      if (openBtn) {
+        const item = cachedInstallers?.[openBtn.dataset.kind];
+        if (!item?.download_url) return;
+        const r = await BW.api.callApi("open_external_url", item.download_url);
+        if (!r?.ok) return showToast(r?.error || "링크 열기 실패", "error");
+        showToast("브라우저에서 다운로드를 열었습니다.", "success");
+        return;
+      }
+      const copyBtn = e.target.closest(".installer-copy-btn");
+      if (copyBtn) {
+        const item = cachedInstallers?.[copyBtn.dataset.kind];
+        if (!item?.download_url) return;
+        const ok = await copyUrlToClipboard(item.download_url);
+        showToast(ok ? "다운로드 링크를 복사했습니다." : "링크 복사에 실패했습니다.", ok ? "success" : "error");
+        return;
+      }
+      const qrBtn = e.target.closest(".installer-qr-btn");
+      if (qrBtn) {
+        const item = cachedInstallers?.[qrBtn.dataset.kind];
+        if (item) openQrDownloadModal(qrBtn.dataset.kind, item);
+        return;
+      }
+      const relBtn = e.target.closest(".installer-releases-btn");
+      if (relBtn && cachedInstallers?.releases_url) {
+        const r = await BW.api.callApi("open_external_url", cachedInstallers.releases_url);
+        if (!r?.ok) showToast(r?.error || "페이지 열기 실패", "error");
+      }
+    });
+
+    $("qrCopyLinkBtn")?.addEventListener("click", async () => {
+      if (!activeQrUrl) return;
+      const ok = await copyUrlToClipboard(activeQrUrl);
+      showToast(ok ? "다운로드 링크를 복사했습니다." : "링크 복사에 실패했습니다.", ok ? "success" : "error");
+    });
+
+    $("qrOpenBrowserBtn")?.addEventListener("click", async () => {
+      if (!activeQrUrl) return;
+      const r = await BW.api.callApi("open_external_url", activeQrUrl);
+      if (!r?.ok) return showToast(r?.error || "링크 열기 실패", "error");
+      showToast("브라우저에서 다운로드를 열었습니다.", "success");
     });
 
     $("checkUpdateBtn")?.addEventListener("click", () => checkForUpdates(false));

@@ -765,6 +765,229 @@ class TestPhase5Features(unittest.TestCase):
             finally:
                 api.shutdown()
 
+    def test_qr_svg_iso_roundtrip_and_rs_syndrome(self) -> None:
+        from app import qr_svg
+
+        def gf_eval(poly: list[int], x_val: int) -> int:
+            acc = 0
+            for coef in poly:
+                acc = qr_svg._gf_mul(acc, x_val) ^ coef
+            return acc
+
+        def read_format_copy1(m: list[list[bool]]) -> int:
+            bits = []
+            for i in range(6):
+                bits.append(1 if m[8][i] else 0)
+            bits.append(1 if m[8][7] else 0)
+            bits.append(1 if m[8][8] else 0)
+            bits.append(1 if m[7][8] else 0)
+            for i in range(6):
+                bits.append(1 if m[5 - i][8] else 0)
+            val = 0
+            for b in bits:
+                val = (val << 1) | b
+            return val
+
+        def read_format_copy2(m: list[list[bool]]) -> int:
+            size = len(m)
+            bits = []
+            for i in range(7):
+                bits.append(1 if m[size - 1 - i][8] else 0)
+            for i in range(8):
+                bits.append(1 if m[8][size - 8 + i] else 0)
+            val = 0
+            for b in bits:
+                val = (val << 1) | b
+            return val
+
+        def decode_and_verify(text: str) -> tuple[int, str]:
+            m = qr_svg.encode_qr_matrix(text)
+            size = len(m)
+            self.assertEqual((size - 17) % 4, 0)
+            version = (size - 17) // 4
+            self.assertTrue(1 <= version <= 10)
+
+            # Finder patterns & dark module
+            for tr, tc in ((0, 0), (0, size - 7), (size - 7, 0)):
+                for dr in range(7):
+                    for dc in range(7):
+                        expected = dr in (0, 6) or dc in (0, 6) or (2 <= dr <= 4 and 2 <= dc <= 4)
+                        self.assertEqual(m[tr + dr][tc + dc], expected, f"Finder mismatch v{version} ({tr+dr},{tc+dc})")
+            self.assertTrue(m[4 * version + 9][8])
+
+            # Timing patterns
+            for i in range(8, size - 8):
+                self.assertEqual(m[6][i], i % 2 == 0)
+                self.assertEqual(m[i][6], i % 2 == 0)
+
+            # Format info copies match a valid ECC-M mask
+            f1 = read_format_copy1(m)
+            f2 = read_format_copy2(m)
+            self.assertEqual(f1, f2, f"Format info copies diverge on v{version}")
+            mask_id = -1
+            for cand_mask in range(8):
+                if qr_svg._format_bits_ecc_m(cand_mask) == f1:
+                    mask_id = cand_mask
+                    break
+            self.assertGreaterEqual(mask_id, 0, f"Invalid format info {f1:#x} on v{version}")
+
+            # Extract masked bits using fresh function mask map, unmask, and reconstruct codewords
+            _base, is_func = qr_svg._build_base_matrix(version)
+            raw_bits: list[int] = []
+            upward = True
+            col = size - 1
+            while col >= 1:
+                if col == 6:
+                    col -= 1
+                    continue
+                rows = range(size - 1, -1, -1) if upward else range(size)
+                for r in rows:
+                    for dc in (0, -1):
+                        c = col + dc
+                        if not is_func[r][c]:
+                            bit = m[r][c]
+                            if qr_svg._mask_condition(mask_id, r, c):
+                                bit = not bit
+                            raw_bits.append(1 if bit else 0)
+                upward = not upward
+                col -= 2
+
+            ec_len, groups = qr_svg._ECC_M_SPECS[version]
+            block_data_lens = [cw for cnt, cw in groups for _ in range(cnt)]
+            num_blocks = len(block_data_lens)
+            total_cw = sum(block_data_lens) + num_blocks * ec_len
+            codewords = [
+                int("".join(str(b) for b in raw_bits[i * 8 : (i + 1) * 8]), 2)
+                for i in range(total_cw)
+            ]
+
+            # De-interleave data & ECC blocks and check RS syndrome == 0 for every block
+            data_blocks: list[list[int]] = [[] for _ in range(num_blocks)]
+            idx = 0
+            max_data_len = max(block_data_lens)
+            for pos in range(max_data_len):
+                for b_idx in range(num_blocks):
+                    if pos < block_data_lens[b_idx]:
+                        data_blocks[b_idx].append(codewords[idx])
+                        idx += 1
+            ecc_blocks: list[list[int]] = [[] for _ in range(num_blocks)]
+            for _pos in range(ec_len):
+                for b_idx in range(num_blocks):
+                    ecc_blocks[b_idx].append(codewords[idx])
+                    idx += 1
+
+            for b_idx in range(num_blocks):
+                full_block = data_blocks[b_idx] + ecc_blocks[b_idx]
+                for root_exp in range(ec_len):
+                    syndrome = gf_eval(full_block, qr_svg._GF_EXP[root_exp])
+                    self.assertEqual(syndrome, 0, f"RS syndrome != 0 on v{version} block {b_idx} root {root_exp}")
+
+            # Decode Byte-mode payload
+            data_stream: list[int] = []
+            for blk in data_blocks:
+                for byte in blk:
+                    for shift in range(7, -1, -1):
+                        data_stream.append((byte >> shift) & 1)
+            mode = int("".join(str(b) for b in data_stream[:4]), 2)
+            self.assertEqual(mode, 0b0100)
+            count_bits = 8 if version <= 9 else 16
+            length = int("".join(str(b) for b in data_stream[4 : 4 + count_bits]), 2)
+            start = 4 + count_bits
+            out_bytes = bytes(
+                int("".join(str(b) for b in data_stream[start + i * 8 : start + (i + 1) * 8]), 2)
+                for i in range(length)
+            )
+            return version, out_bytes.decode("utf-8")
+
+        cases = [
+            "https://a.co",
+            "https://github.com/SiwonH/BookWorkshop/releases/download/v1.0.3/BookWorkshop-android-debug.apk",
+            "https://github.com/SiwonH/BookWorkshop/releases/download/v1.0.3/BookWorkshop-android-debug.apk?pad=" + ("x" * 92),
+        ]
+        versions = []
+        for url in cases:
+            ver, decoded = decode_and_verify(url)
+            self.assertEqual(decoded, url)
+            versions.append(ver)
+            svg = qr_svg.render_qr_svg(url)
+            self.assertIn("<svg", svg)
+            self.assertIn('fill="#ffffff"', svg)
+            self.assertIn("<path", svg)
+            self.assertIn('shape-rendering="crispEdges"', svg)
+        self.assertEqual(versions[0], 1)
+        self.assertGreaterEqual(versions[2], 9)
+
+        with self.assertRaises(ValueError):
+            qr_svg.encode_qr_matrix("")
+        with self.assertRaises(ValueError):
+            qr_svg.encode_qr_matrix("x" * 220)
+
+    def test_multi_release_installers_and_open_external_url(self) -> None:
+        from unittest.mock import patch
+        from app.updater import get_latest_release_installers
+
+        mock_releases = [
+            {
+                "tag_name": "v9.9.9-pre",
+                "prerelease": True,
+                "draft": False,
+                "assets": [{"name": "BookWorkshop.exe", "size": 1, "browser_download_url": "https://example.com/pre.exe"}],
+            },
+            {
+                "tag_name": "v1.0.4",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/SiwonH/BookWorkshop/releases/tag/v1.0.4",
+                "assets": [{"name": "app_bundle.zip", "size": 155000, "browser_download_url": "https://github.com/SiwonH/BookWorkshop/releases/download/v1.0.4/app_bundle.zip"}],
+            },
+            {
+                "tag_name": "v1.0.3",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/SiwonH/BookWorkshop/releases/tag/v1.0.3",
+                "assets": [{"name": "BookWorkshop-android-debug.apk", "size": 32541803, "browser_download_url": "https://github.com/SiwonH/BookWorkshop/releases/download/v1.0.3/BookWorkshop-android-debug.apk"}],
+            },
+            {
+                "tag_name": "v1.0.0",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/SiwonH/BookWorkshop/releases/tag/v1.0.0",
+                "assets": [{"name": "BookWorkshop.exe", "size": 20545172, "browser_download_url": "https://github.com/SiwonH/BookWorkshop/releases/download/v1.0.0/BookWorkshop.exe"}],
+            },
+        ]
+
+        res = get_latest_release_installers("SiwonH/BookWorkshop", fetcher=lambda _u, _t: mock_releases)
+        self.assertTrue(res["ok"] and res["configured"])
+        self.assertEqual(res["exe"]["tag"], "v1.0.0")
+        self.assertEqual(res["apk"]["tag"], "v1.0.3")
+        self.assertEqual(res["bundle"]["tag"], "v1.0.4")
+
+        opened_urls: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            api = WorkshopAPI(
+                global_dir=tmp_dir / "global",
+                books_dir=tmp_dir / "books",
+                browser_opener=lambda u: opened_urls.append(u) or True,
+            )
+            try:
+                api.set_update_settings("SiwonH/BookWorkshop", True)
+                with patch("app.main.get_latest_release_installers", return_value=res):
+                    dl = api.get_installer_downloads()
+                self.assertTrue(dl["ok"])
+                self.assertIn("<svg", dl["exe"]["qr_svg"])
+                self.assertIn("<svg", dl["apk"]["qr_svg"])
+
+                ok_open = api.open_external_url("https://github.com/SiwonH/BookWorkshop/releases")
+                self.assertTrue(ok_open["ok"])
+                self.assertEqual(opened_urls, ["https://github.com/SiwonH/BookWorkshop/releases"])
+
+                for bad_url in ("http://example.com/a.apk", "javascript:alert(1)", "file:///etc/passwd"):
+                    bad_res = api.open_external_url(bad_url)
+                    self.assertFalse(bad_res["ok"])
+            finally:
+                api.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -77,7 +77,7 @@ def is_newer_version(latest: str, current: str) -> bool:
     return tuple(a) > tuple(b)
 
 
-def _default_json_fetcher(url: str, timeout: float = 8.0) -> dict[str, Any]:
+def _default_json_any_fetcher(url: str, timeout: float = 8.0) -> Any:
     req = urllib.request.Request(
         url,
         headers={
@@ -88,10 +88,14 @@ def _default_json_fetcher(url: str, timeout: float = 8.0) -> dict[str, Any]:
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read().decode("utf-8", errors="replace")
-        data = json.loads(raw)
-        if not isinstance(data, dict):
-            raise ValueError("GitHub 응답 형식이 올바르지 않습니다.")
-        return data
+        return json.loads(raw)
+
+
+def _default_json_fetcher(url: str, timeout: float = 8.0) -> dict[str, Any]:
+    data = _default_json_any_fetcher(url, timeout=timeout)
+    if not isinstance(data, dict):
+        raise ValueError("GitHub 응답 형식이 올바르지 않습니다.")
+    return data
 
 
 def _default_binary_downloader(url: str, dest: Path, timeout: float = 60.0) -> int:
@@ -276,6 +280,131 @@ def check_github_update(
         "required_android_code": required_android_code,
         "android_version_code": cur_android_code,
         "published_at": str(rel.get("published_at") or ""),
+    }
+
+
+def _pack_release_asset(rel: dict[str, Any], asset: dict[str, Any]) -> dict[str, Any]:
+    tag = str(rel.get("tag_name") or rel.get("name") or "").strip()
+    return {
+        "tag": tag,
+        "version": tag.lstrip("vV"),
+        "asset_name": str(asset.get("name") or ""),
+        "asset_size": int(asset.get("size") or 0),
+        "download_url": str(asset.get("browser_download_url") or ""),
+        "release_url": str(rel.get("html_url") or ""),
+        "published_at": str(rel.get("published_at") or ""),
+    }
+
+
+def get_latest_release_installers(
+    repo: str,
+    *,
+    exe_asset_name: str = EXE_ASSET_NAME,
+    apk_asset_name: str = APK_ASSET_NAME,
+    bundle_asset_name: str = BUNDLE_ASSET_NAME,
+    timeout: float = 8.0,
+    fetcher: Callable[[str, float], Any] | None = None,
+) -> dict[str, Any]:
+    """Scan recent GitHub Releases newest-to-oldest to find latest EXE, APK, and bundle links."""
+    try:
+        norm_repo = normalize_github_repo(repo)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "configured": bool(str(repo or "").strip()),
+            "error": str(exc),
+            "exe": None,
+            "apk": None,
+            "bundle": None,
+        }
+
+    if not norm_repo:
+        return {
+            "ok": True,
+            "configured": False,
+            "repo": "",
+            "releases_url": "",
+            "exe": None,
+            "apk": None,
+            "bundle": None,
+        }
+
+    api_url = f"https://api.github.com/repos/{norm_repo}/releases?per_page=15"
+    fn = fetcher or _default_json_any_fetcher
+    try:
+        releases = fn(api_url, timeout)
+    except urllib.error.HTTPError as exc:
+        msg = "릴리스가 아직 없습니다." if exc.code == 404 else f"GitHub API 오류 (HTTP {exc.code})"
+        return {
+            "ok": False,
+            "configured": True,
+            "repo": norm_repo,
+            "releases_url": f"https://github.com/{norm_repo}/releases",
+            "error": msg,
+            "exe": None,
+            "apk": None,
+            "bundle": None,
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "configured": True,
+            "repo": norm_repo,
+            "releases_url": f"https://github.com/{norm_repo}/releases",
+            "error": f"설치 파일 목록 조회 실패: {exc}",
+            "exe": None,
+            "apk": None,
+            "bundle": None,
+        }
+
+    if not isinstance(releases, list):
+        return {
+            "ok": False,
+            "configured": True,
+            "repo": norm_repo,
+            "releases_url": f"https://github.com/{norm_repo}/releases",
+            "error": "GitHub 릴리스 목록 형식이 올바르지 않습니다.",
+            "exe": None,
+            "apk": None,
+            "bundle": None,
+        }
+
+    found_exe: dict[str, Any] | None = None
+    found_apk: dict[str, Any] | None = None
+    found_bundle: dict[str, Any] | None = None
+
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft") or rel.get("prerelease"):
+            continue
+        assets = rel.get("assets") if isinstance(rel.get("assets"), list) else []
+        if found_bundle is None:
+            for a in assets:
+                if isinstance(a, dict) and str(a.get("name") or "") == bundle_asset_name:
+                    found_bundle = _pack_release_asset(rel, a)
+                    break
+        if found_exe is None:
+            exact = next((a for a in assets if isinstance(a, dict) and str(a.get("name") or "") == exe_asset_name), None)
+            if exact is None:
+                exact = next((a for a in assets if isinstance(a, dict) and str(a.get("name") or "").lower().endswith(".exe")), None)
+            if exact is not None:
+                found_exe = _pack_release_asset(rel, exact)
+        if found_apk is None:
+            exact = next((a for a in assets if isinstance(a, dict) and str(a.get("name") or "") == apk_asset_name), None)
+            if exact is None:
+                exact = next((a for a in assets if isinstance(a, dict) and str(a.get("name") or "").lower().endswith(".apk")), None)
+            if exact is not None:
+                found_apk = _pack_release_asset(rel, exact)
+        if found_exe is not None and found_apk is not None and found_bundle is not None:
+            break
+
+    return {
+        "ok": True,
+        "configured": True,
+        "repo": norm_repo,
+        "releases_url": f"https://github.com/{norm_repo}/releases",
+        "exe": found_exe,
+        "apk": found_apk,
+        "bundle": found_bundle,
     }
 
 

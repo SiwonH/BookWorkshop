@@ -55,6 +55,7 @@ from app.gdrive_backup import (
 )
 from app.gdrive_client import GDriveAuthStore, GDriveClient
 from app.korean_tools import count_text_metrics, find_matches, replace_text_korean
+from app.qr_svg import render_qr_svg
 from app.replay_store import ReplayStore
 from app.timestamp_proof import create_daily_proof, list_daily_proofs
 from app.updater import (
@@ -63,6 +64,7 @@ from app.updater import (
     download_and_install_bundle,
     download_and_stage_apk,
     download_and_stage_update,
+    get_latest_release_installers,
     launch_windows_relaunch,
     launch_windows_self_replace,
     normalize_github_repo,
@@ -1374,6 +1376,34 @@ class WorkshopAPI:
             )
         except Exception as exc:
             return self._err(exc)
+
+    def get_installer_downloads(self) -> dict[str, Any]:
+        try:
+            with self._lock:
+                state = self.app_state.load()
+                repo = str(state.get("github_repo") or "")
+            res = get_latest_release_installers(repo)
+            if res.get("ok"):
+                for key in ("exe", "apk"):
+                    item = res.get(key)
+                    if isinstance(item, dict) and item.get("download_url"):
+                        try:
+                            item["qr_svg"] = render_qr_svg(str(item["download_url"]))
+                        except Exception:
+                            item["qr_svg"] = ""
+            return res
+        except Exception as exc:
+            return self._err(exc)
+
+    def open_external_url(self, url: str) -> dict[str, Any]:
+        clean_url = str(url or "").strip()
+        if not clean_url.lower().startswith("https://"):
+            return self._err("안전한 HTTPS 주소만 열 수 있습니다.")
+        try:
+            opened = bool(self.gdrive_client._browser_opener(clean_url))
+            return self._ok(opened=opened, url=clean_url)
+        except Exception as exc:
+            return self._err(f"브라우저를 열지 못했습니다: {exc}")
 
     def set_update_settings(self, github_repo: str = "", auto_check_updates: bool = True) -> dict[str, Any]:
         with self._lock:

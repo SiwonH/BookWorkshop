@@ -253,6 +253,7 @@
     if (BW.ui?.closeActiveDialog?.()) return true;
     const modalIds = [
       "updatePromptModal",
+      "qrDownloadModal",
       "googleLoginModal",
       "replayModal",
       "trashModal",

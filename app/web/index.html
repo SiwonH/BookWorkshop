@@ -432,6 +432,15 @@
             <button class="btn-primary hidden" id="installUpdateBtn" type="button">⬆️ 새 버전 내려받아 재실행</button>
           </div>
           <div id="updateStatusLine" style="font-size:13px; color:var(--muted);"></div>
+          <div class="installer-downloads-wrap" id="installerDownloadsSection">
+            <div class="installer-downloads-head">
+              <strong>다른 기기 설치 파일 받기 (PC · Android)</strong>
+              <button class="mini-btn" id="refreshInstallersBtn" type="button">🔄 새로고침</button>
+            </div>
+            <div id="installerDownloadsList" class="installer-downloads-list">
+              <div style="font-size:12.5px; color:var(--muted);">설치 파일 링크를 확인하는 중…</div>
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -772,6 +781,25 @@
     <div class="modal-foot">
       <button class="btn-secondary" id="updateLaterBtn" type="button">나중에</button>
       <button class="btn-primary" id="updateNowBtn" type="button">지금 업데이트</button>
+    </div>
+  </div>
+</div>
+
+<!-- 설치 파일 다운로드 QR 코드 모달 -->
+<div class="modal-backdrop hidden" id="qrDownloadModal" role="dialog" aria-modal="true" style="z-index:114;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2 id="qrModalTitle">📱 설치 파일 QR 코드</h2>
+      <button class="modal-close" data-close-modal="qrDownloadModal" type="button">×</button>
+    </div>
+    <div class="modal-body" style="align-items:center; text-align:center;">
+      <div id="qrModalSubtitle" style="font-size:13px; color:var(--muted);"></div>
+      <div id="qrModalSvgBox" class="qr-svg-frame"></div>
+      <div id="qrModalUrlText" class="qr-url-box"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" id="qrCopyLinkBtn" type="button">🔗 링크 복사</button>
+      <button class="btn-primary" id="qrOpenBrowserBtn" type="button">🌐 브라우저로 열기</button>
     </div>
   </div>
 </div>
