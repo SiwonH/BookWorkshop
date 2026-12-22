@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <!-- RFC 3161 TSA primary HTTP endpoint -->
+        <domain includeSubdomains="false">timestamp.digicert.com</domain>
+        <!-- Google OAuth 2.0 loopback PKCE callback -->
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

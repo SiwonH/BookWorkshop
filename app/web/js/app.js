@@ -1,0 +1,969 @@
+/* BookWorkshop Lite — App Coordinator, Theme Switching, Modals & Global Shortcuts */
+"use strict";
+
+(function () {
+  const BW = window.BW;
+  const { $, escapeHtml, formatNumber, formatRelativeTime, showToast } = BW.util;
+
+  function applyTheme(theme, palette) {
+    const html = document.documentElement;
+    if (theme) html.setAttribute("data-theme", theme);
+    if (palette) html.setAttribute("data-palette", palette);
+    const curTheme = html.getAttribute("data-theme") || "light";
+    const curPalette = html.getAttribute("data-palette") || "pink";
+    const modeBtn = $("themeModeSwitchBtn");
+    if (modeBtn) modeBtn.textContent = curTheme === "dark" ? "☀️ 라이트 전환" : "🌙 다크 전환";
+    document.querySelectorAll("#themePaletteGrid .palette-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.palette === curPalette);
+    });
+  }
+
+  function applyEditorPrefsToCss(prefs) {
+    if (!prefs) return;
+    const root = document.documentElement.style;
+    if (prefs.font_family) root.setProperty("--editor-font-family", prefs.font_family);
+    if (prefs.font_size) root.setProperty("--editor-font-size", `${prefs.font_size}px`);
+    if (prefs.line_height) root.setProperty("--editor-line-height", String(prefs.line_height));
+    const indentMap = { none: "0em", fullwidth: "1em", spaces2: "1.5em", spaces4: "2em", tab: "3em" };
+    root.setProperty("--indent-step", indentMap[prefs.indent_mode] || "1em");
+    const autoIndent = prefs.indent_on_enter !== false && prefs.indent_mode !== "none";
+    root.setProperty("--auto-indent", autoIndent ? "1" : "0");
+  }
+
+  function switchView(viewName) {
+    BW.state.activeView = viewName;
+    document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === viewName);
+    });
+    $("viewWrite")?.classList.toggle("hidden", viewName !== "write");
+    $("viewPublish")?.classList.toggle("hidden", viewName !== "publish");
+    $("viewBackup")?.classList.toggle("hidden", viewName !== "backup");
+
+    if (viewName === "publish") {
+      BW.publish?.refresh();
+    } else if (viewName === "backup") {
+      refreshProofList();
+      BW.backup?.refresh();
+    }
+  }
+
+  async function refreshProofList() {
+    if (!BW.state.hasBook) return;
+    const res = await BW.api.callApi("list_proofs");
+    const listEl = $("proofList");
+    if (!listEl) return;
+    if (!res.ok) {
+      listEl.innerHTML = `<div style="font-size:13px; color:var(--danger);">${escapeHtml(res.error)}</div>`;
+      return;
+    }
+    const proofs = res.proofs || [];
+    if (!proofs.length) {
+      listEl.innerHTML = '<div style="font-size:13px; color:var(--muted);">아직 발급된 일별 시간 도장이 없습니다. 위 버튼으로 오늘의 증명 봉인을 생성해 보세요.</div>';
+      return;
+    }
+    listEl.innerHTML = proofs
+      .map((p) => {
+        const badge = p.tsa_status === "stamped"
+          ? `<span style="color:var(--green); font-weight:700;">✓ RFC 3161 발급됨 (${escapeHtml(p.tsa_url || "TSA")})</span>`
+          : p.tsa_status === "disabled"
+          ? `<span style="color:var(--muted);">TSA 비활성</span>`
+          : `<span style="color:var(--warn);">⏳ 오프라인 보류 (.tsq 저장됨)</span>`;
+        return `
+          <div class="proof-row">
+            <div>
+              <strong>${escapeHtml(p.date)}</strong> · 저널 ${formatNumber(p.total_journal_rows)}건
+              <div style="font-size:11.5px; color:var(--faint);">체크섬: ${escapeHtml((p.manifest_sha256 || "").slice(0, 18))}…</div>
+            </div>
+            <div>${badge}</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  function renderRecentBooks(recent) {
+    const box = $("recentBooksList");
+    if (!box) return;
+    if (!recent || !recent.length) {
+      box.innerHTML = '<div style="font-size:12.5px; color:var(--muted);">최근 연 책이 없습니다.</div>';
+      return;
+    }
+    box.innerHTML = recent
+      .map(
+        (item) => `
+          <div class="hold-row">
+            <button class="hold-open-btn open-recent-book-btn" type="button" data-book-path="${escapeHtml(item.path)}">
+              <strong>${escapeHtml(item.title || "책")}</strong> · <span style="font-size:11.5px; color:var(--faint);">${escapeHtml(item.path)}</span>
+            </button>
+          </div>
+        `
+      )
+      .join("");
+  }
+
+  async function applyBootstrapPayload(data) {
+    if (!data || !data.ok) {
+      showToast(data?.error || "초기화 실패", "error");
+      return;
+    }
+    BW.state.hasBook = Boolean(data.has_book);
+    BW.state.bookDir = data.book_dir || "";
+    BW.state.appVersion = data.app_version || "1.0.0";
+    BW.state.appMode = data.app_mode || "normal";
+    BW.state.appState = data.app_state || BW.state.appState;
+    applyTheme(BW.state.appState.theme, BW.state.appState.palette);
+    if ($("tsaEnabledToggle")) {
+      $("tsaEnabledToggle").checked = Boolean(BW.state.appState.tsa_enabled);
+    }
+    if ($("appVersionBadge")) {
+      $("appVersionBadge").textContent = `v${BW.state.appVersion}`;
+    }
+    if ($("appModeBadge")) {
+      $("appModeBadge").textContent =
+        BW.state.appMode === "test" ? "· [TEST 격리 모드]" : (BW.state.appMode === "guest" ? "· [공용 PC 임시 모드]" : "");
+    }
+    if ($("githubRepoInput")) {
+      $("githubRepoInput").value = BW.state.appState.github_repo || "";
+    }
+    if ($("autoUpdateCheckChk")) {
+      $("autoUpdateCheckChk").checked = BW.state.appState.auto_check_updates !== false;
+    }
+    renderRecentBooks(BW.state.appState.recent_books || []);
+
+    if (!BW.state.hasBook) {
+      BW.state.book = null;
+      BW.state.activeSceneId = null;
+      document.title = BW.state.appMode === "test" ? "[TEST] BookWorkshop" : (BW.state.appMode === "guest" ? "[공용 PC 임시 모드] BookWorkshop" : "BookWorkshop");
+      BW.tree.renderTree(null);
+      BW.editor.clearScene("먼저 책 공방을 열어 주세요.");
+      $("bookModal")?.classList.remove("hidden");
+      return;
+    }
+
+    document.title = data.book?.title
+      ? `${BW.state.appMode === "test" ? "[TEST] " : (BW.state.appMode === "guest" ? "[공용 PC] " : "")}BookWorkshop — ${data.book.title}`
+      : "BookWorkshop";
+    BW.state.editorPrefs = data.editor_prefs;
+    BW.state.textTransforms = data.text_transforms;
+    applyEditorPrefsToCss(data.editor_prefs?.effective);
+    BW.inspector.renderNotesCuts(data.notes_cuts);
+    BW.tree.renderTree(data.book);
+
+    const lastId = data.last_scene_id || "";
+    const allIds = new Set();
+    let firstSceneId = null;
+    for (const part of data.book?.parts || []) {
+      for (const ch of part.chapters || []) {
+        for (const sc of ch.scenes || []) {
+          allIds.add(sc.id);
+          if (!firstSceneId) firstSceneId = sc.id;
+        }
+      }
+    }
+    for (const sc of data.book?.hold_scenes || []) {
+      allIds.add(sc.id);
+    }
+    const initialSceneId = lastId && allIds.has(lastId) ? lastId : firstSceneId;
+    if (initialSceneId) {
+      await BW.editor.openScene(initialSceneId);
+    } else {
+      BW.editor.clearScene("활성 씬이 없습니다. 목차에서 새 씬을 추가하세요.");
+    }
+    BW.publish?.refresh();
+    BW.backup?.refresh();
+  }
+
+  let _syncSidebarArrows = () => {};
+
+  function closeMobileOverlays() {
+    const workspace = $("workspace");
+    if (!workspace) return false;
+    const hadOverlay = workspace.classList.contains("overlay-left") || workspace.classList.contains("overlay-right");
+    workspace.classList.remove("overlay-left", "overlay-right");
+    _syncSidebarArrows();
+    return hadOverlay;
+  }
+
+  function handleAndroidBack() {
+    if (BW.ui?.closeActiveDialog?.()) return true;
+    const modalIds = [
+      "updatePromptModal",
+      "googleLoginModal",
+      "replayModal",
+      "trashModal",
+      "milestoneModal",
+      "bookReplaceModal",
+      "macrosModal",
+      "prefsModal",
+      "bookModal",
+    ];
+    for (const id of modalIds) {
+      const el = $(id);
+      if (el && !el.classList.contains("hidden")) {
+        el.classList.add("hidden");
+        if (id === "replayModal") BW.replay?.stopPlayback?.();
+        return true;
+      }
+    }
+    const themePop = $("themePopover");
+    if (themePop && !themePop.classList.contains("hidden")) {
+      themePop.classList.add("hidden");
+      return true;
+    }
+    const moreMenu = $("moreMenu");
+    if (moreMenu && moreMenu.classList.contains("open")) {
+      moreMenu.classList.remove("open");
+      return true;
+    }
+    const ctxMenu = $("editorContextMenu");
+    if (ctxMenu && !ctxMenu.classList.contains("hidden")) {
+      ctxMenu.classList.add("hidden");
+      return true;
+    }
+    if (closeMobileOverlays()) return true;
+    return false;
+  }
+
+  function setupResponsiveSidebars() {
+    const workspace = $("workspace");
+    const toggleLeftBtn = $("toggleLeftBtn");
+    const toggleRightBtn = $("toggleRightBtn");
+    const mqMid = window.matchMedia("(max-width: 1120px)");
+    const mqNarrow = window.matchMedia("(max-width: 860px)");
+
+    function syncArrows() {
+      const leftCollapsed = mqNarrow.matches
+        ? !workspace.classList.contains("overlay-left")
+        : workspace.classList.contains("hide-left");
+      const rightCollapsed = mqMid.matches
+        ? !workspace.classList.contains("overlay-right")
+        : workspace.classList.contains("hide-right");
+      toggleLeftBtn.textContent = leftCollapsed ? "›" : "‹";
+      toggleRightBtn.textContent = rightCollapsed ? "‹" : "›";
+    }
+    _syncSidebarArrows = syncArrows;
+
+    toggleLeftBtn?.addEventListener("click", () => {
+      if (mqNarrow.matches) {
+        workspace.classList.toggle("overlay-left");
+        workspace.classList.remove("overlay-right");
+      } else {
+        workspace.classList.toggle("hide-left");
+      }
+      syncArrows();
+    });
+
+    toggleRightBtn?.addEventListener("click", () => {
+      if (mqMid.matches) {
+        workspace.classList.toggle("overlay-right");
+        workspace.classList.remove("overlay-left");
+      } else {
+        workspace.classList.toggle("hide-right");
+      }
+      syncArrows();
+    });
+
+    function onBp() {
+      if (!mqMid.matches) workspace.classList.remove("overlay-right");
+      if (!mqNarrow.matches) workspace.classList.remove("overlay-left");
+      syncArrows();
+    }
+    mqMid.addEventListener("change", onBp);
+    mqNarrow.addEventListener("change", onBp);
+    syncArrows();
+  }
+
+  function toggleFocusMode() {
+    const turningOn = !document.body.classList.contains("focus-mode");
+    if (turningOn) {
+      const header = document.querySelector(".editor-header");
+      const rightGap = header ? Math.max(0, Math.round(window.innerWidth - header.getBoundingClientRect().right)) : 0;
+      document.documentElement.style.setProperty("--focus-header-right-offset", `${rightGap}px`);
+    } else {
+      document.documentElement.style.setProperty("--focus-header-right-offset", "0px");
+    }
+    const on = document.body.classList.toggle("focus-mode");
+    $("focusModeBtn")?.classList.toggle("active", on);
+    if (on) showToast("집중 모드 켜짐 (Esc 또는 Ctrl+Shift+F로 해제)");
+  }
+
+  function openPrefsModal() {
+    const ep = BW.state.editorPrefs || {};
+    const scope = ep.source === "global" ? "global" : "book";
+    $("prefsScopeSelect").value = scope;
+    const target = ep.effective || {};
+    $("prefsFontSelect").value = target.font_family || '"Noto Serif KR","Nanum Myeongjo","Batang",serif';
+    $("prefsFontSizeInput").value = target.font_size || 19;
+    $("prefsLineHeightInput").value = target.line_height || 2.0;
+    $("prefsIndentModeSelect").value = target.indent_mode || "fullwidth";
+    $("prefsIndentOnEnterChk").checked = target.indent_on_enter !== false;
+    $("prefsExportIndentChk").checked = target.export_first_line_indent !== false;
+    $("prefsModal")?.classList.remove("hidden");
+  }
+
+  async function openMilestoneModal() {
+    let sid = BW.editor.getCurrentSceneId();
+    if (BW.editor.isContinuousMode()) {
+      sid = BW.editor.getActiveContinuousSceneId();
+      if (!sid) return showToast("이어 보기에서 먼저 대상 씬 본문을 클릭하거나 목차에서 씬을 선택하세요.", "error");
+    }
+    if (!sid) return showToast("먼저 씬을 선택하세요.", "error");
+    $("milestoneLabelInput").value = "";
+    const res = await BW.api.callApi("list_snapshots", sid);
+    const list = $("milestoneList");
+    if (res.ok) {
+      const snaps = res.snapshots || [];
+      list.innerHTML = snaps.length
+        ? snaps
+            .map(
+              (s) => `
+                <div class="drawer-item">
+                  <div class="memo-meta">
+                    <strong>${escapeHtml(s.trigger)} ${s.label ? `· ${escapeHtml(s.label)}` : ""}</strong>
+                    <span>r${s.revision} · ${escapeHtml(formatRelativeTime(s.created_at))}</span>
+                  </div>
+                  <div style="font-size:12px; color:var(--muted);">${formatNumber(s.metrics?.with_spaces || 0)}자</div>
+                </div>
+              `
+            )
+            .join("")
+        : '<div style="font-size:13px; color:var(--muted);">저장된 스냅샷이 없습니다.</div>';
+    }
+    $("milestoneModal")?.classList.remove("hidden");
+  }
+
+  async function openTrashModal() {
+    const res = await BW.api.callApi("list_trash");
+    if (!res.ok) return showToast(res.error, "error");
+    const list = $("trashList");
+    const items = res.items || [];
+    list.innerHTML = items.length
+      ? items
+          .map(
+            (it) => `
+              <div class="drawer-item">
+                <div class="memo-meta">
+                  <strong>${escapeHtml(it.title)}</strong>
+                  <span>${formatNumber(it.metrics?.with_spaces || 0)}자 · ${escapeHtml(formatRelativeTime(it.deleted_at))}</span>
+                </div>
+                <div style="display:flex; justify-content:flex-end;">
+                  <button class="mini-btn accent restore-trash-btn" type="button" data-trash-id="${escapeHtml(it.id)}">목차로 복구</button>
+                </div>
+              </div>
+            `
+          )
+          .join("")
+      : '<div style="font-size:13px; color:var(--muted);">휴지통이 비어 있습니다.</div>';
+    $("trashModal")?.classList.remove("hidden");
+  }
+
+  function findFirstActiveSceneId(book) {
+    for (const p of book?.parts || []) {
+      for (const ch of p.chapters || []) {
+        if (ch.scenes && ch.scenes.length) return ch.scenes[0].id;
+      }
+    }
+    return null;
+  }
+
+  function bindGlobalUi() {
+    // Rail view switch
+    document.querySelectorAll(".rail-btn[data-view]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
+    });
+
+    // Theme popover
+    const themePop = $("themePopover");
+    $("themeToggleRailBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      themePop?.classList.toggle("hidden");
+    });
+    $("themeModeSwitchBtn")?.addEventListener("click", async () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "light";
+      const next = cur === "dark" ? "light" : "dark";
+      applyTheme(next, null);
+      await BW.api.callApi("set_ui_prefs", next, null, null);
+    });
+    $("themePaletteGrid")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".palette-btn[data-palette]");
+      if (!btn) return;
+      const palette = btn.dataset.palette;
+      applyTheme(null, palette);
+      await BW.api.callApi("set_ui_prefs", null, palette, null);
+    });
+
+    // More menu
+    const moreMenu = $("moreMenu");
+    $("moreBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      moreMenu?.classList.toggle("open");
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#moreBtn, #moreMenu")) moreMenu?.classList.remove("open");
+      if (!e.target.closest("#themeToggleRailBtn, #themePopover")) themePop?.classList.add("hidden");
+      if (!e.target.closest("#editorContextMenu")) $("editorContextMenu")?.classList.add("hidden");
+    });
+
+    // Modal close buttons & backdrop click-to-close
+    document.querySelectorAll("[data-close-modal]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $(btn.dataset.closeModal)?.classList.add("hidden");
+      });
+    });
+    document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+      if (backdrop.id === "dialogModal" || backdrop.id === "googleLoginModal" || backdrop.id === "shutdownModal") return;
+      backdrop.addEventListener("click", (e) => {
+        if (e.target !== backdrop) return;
+        backdrop.classList.add("hidden");
+        if (backdrop.id === "replayModal") BW.replay?.stopPlayback?.();
+      });
+    });
+
+    // Crumb rename & status cycle
+    $("crumbTitle")?.addEventListener("click", async () => {
+      if (BW.editor.isContinuousMode()) {
+        const chId = BW.state.activeChapterContinuousId;
+        if (!chId) return;
+        let curChTitle = "";
+        for (const p of BW.state.book?.parts || []) {
+          const found = (p.chapters || []).find((c) => c.id === chId);
+          if (found) { curChTitle = found.title; break; }
+        }
+        const next = await BW.ui.promptDialog({
+          title: "장(Chapter) 이름 변경",
+          defaultValue: curChTitle,
+          confirmText: "변경",
+        });
+        if (!next || !next.trim()) return;
+        const res = await BW.api.callApi("rename_chapter", chId, next.trim());
+        if (!res.ok) return showToast(res.error, "error");
+        $("crumbTitle").textContent = `${next.trim()} (이어 보기)`;
+        const partTitle = $("crumbPath").textContent.replace(/\s*›\s*$/, "");
+        const count = res.book?.parts?.flatMap((p) => p.chapters || []).find((c) => c.id === chId)?.scenes?.length ?? "";
+        $("chapterContTitle").textContent = `${partTitle} › ${next.trim()}${count !== "" ? ` (${count}개 씬)` : ""}`;
+        BW.tree.renderTree(res.book);
+        BW.inspector?.updateStats();
+        return;
+      }
+
+      const sid = BW.editor.getCurrentSceneId();
+      if (!sid) return;
+      const next = await BW.ui.promptDialog({
+        title: "씬 이름 변경",
+        defaultValue: $("crumbTitle").textContent || "",
+        confirmText: "변경",
+      });
+      if (!next || !next.trim()) return;
+      const res = await BW.api.callApi("rename_scene", sid, next.trim());
+      if (!res.ok) return showToast(res.error, "error");
+      $("crumbTitle").textContent = next.trim();
+      BW.tree.renderTree(res.book);
+    });
+
+    $("focusModeBtn")?.addEventListener("click", toggleFocusMode);
+    $("replayBtn")?.addEventListener("click", () => {
+      if (BW.editor.isContinuousMode()) {
+        const sid = BW.editor.getActiveContinuousSceneId();
+        if (!sid) return showToast("이어 보기에서 먼저 대상 씬 본문을 클릭하거나 목차에서 씬을 선택하세요.", "error");
+        return BW.replay.openModal(sid);
+      }
+      return BW.replay.openModal();
+    });
+
+    // More menu actions
+    $("menuPrefsBtn")?.addEventListener("click", () => { moreMenu?.classList.remove("open"); openPrefsModal(); });
+    $("menuMacrosBtn")?.addEventListener("click", () => { moreMenu?.classList.remove("open"); BW.macros.openMacrosModal(); });
+    $("menuBookReplaceBtn")?.addEventListener("click", () => { moreMenu?.classList.remove("open"); BW.editor.openBookReplaceModal(); });
+    $("menuMilestoneBtn")?.addEventListener("click", () => { moreMenu?.classList.remove("open"); openMilestoneModal(); });
+    $("menuChapterViewBtn")?.addEventListener("click", async () => {
+      moreMenu?.classList.remove("open");
+      const sid = BW.editor.getCurrentSceneId();
+      let targetChId = null;
+      for (const p of BW.state.book?.parts || []) {
+        for (const ch of p.chapters || []) {
+          if ((ch.scenes || []).some((s) => s.id === sid)) { targetChId = ch.id; break; }
+        }
+        if (targetChId) break;
+      }
+      if (!targetChId) targetChId = BW.state.book?.parts?.[0]?.chapters?.[0]?.id;
+      if (!targetChId) return showToast("열 장(Chapter)이 없습니다.", "error");
+      await BW.editor.openChapterContinuous(targetChId);
+    });
+
+    $("menuMoveHoldBtn")?.addEventListener("click", async () => {
+      moreMenu?.classList.remove("open");
+      if (BW.editor.isContinuousMode()) {
+        return showToast("보류/휴지통 이동은 목차에서 개별 씬을 선택해 실행하세요.", "error");
+      }
+      const sid = BW.editor.getCurrentSceneId();
+      if (!sid) return;
+      await BW.editor.flushCurrent();
+      const res = await BW.api.callApi("move_scene_to_hold", sid);
+      if (!res.ok) return showToast(res.error, "error");
+      BW.tree.renderTree(res.book);
+      const nextId = findFirstActiveSceneId(res.book);
+      if (nextId) await BW.editor.openScene(nextId);
+      else BW.editor.clearScene("활성 씬이 없습니다. 목차에서 새 씬을 추가하세요.");
+      showToast("현재 씬을 보류함으로 이동했습니다.");
+    });
+
+    $("menuTrashSceneBtn")?.addEventListener("click", async () => {
+      moreMenu?.classList.remove("open");
+      if (BW.editor.isContinuousMode()) {
+        return showToast("보류/휴지통 이동은 목차에서 개별 씬을 선택해 실행하세요.", "error");
+      }
+      const sid = BW.editor.getCurrentSceneId();
+      if (!sid) return;
+      const ok = await BW.ui.confirmDialog({
+        title: "휴지통으로 이동",
+        message: "이 씬을 휴지통으로 보내시겠습니까?\n(휴지통에서 언제든 복구 가능하며 타자 이력은 보존됩니다)",
+        confirmText: "휴지통으로 이동",
+        danger: true,
+      });
+      if (!ok) return;
+      await BW.editor.flushCurrent();
+      const res = await BW.api.callApi("trash_scene", sid);
+      if (!res.ok) return showToast(res.error, "error");
+      BW.tree.renderTree(res.book);
+      const nextId = findFirstActiveSceneId(res.book);
+      if (nextId) await BW.editor.openScene(nextId);
+      else BW.editor.clearScene("활성 씬이 없습니다. 목차에서 새 씬을 추가하세요.");
+      showToast("휴지통으로 이동했습니다.");
+    });
+
+    // Prefs modal save
+    $("savePrefsBtn")?.addEventListener("click", async () => {
+      const scope = $("prefsScopeSelect").value;
+      const prefs = {
+        font_family: $("prefsFontSelect").value,
+        font_size: Number($("prefsFontSizeInput").value),
+        line_height: Number($("prefsLineHeightInput").value),
+        indent_mode: $("prefsIndentModeSelect").value,
+        indent_on_enter: $("prefsIndentOnEnterChk").checked,
+        export_first_line_indent: $("prefsExportIndentChk").checked,
+      };
+      const res = await BW.api.callApi("set_editor_prefs", scope, prefs);
+      if (!res.ok) return showToast(res.error, "error");
+      BW.state.editorPrefs = { global: res.global, book_override: res.book_override, effective: res.effective, source: res.source };
+      applyEditorPrefsToCss(res.effective);
+      $("prefsModal")?.classList.add("hidden");
+      showToast("글꼴 · 들여쓰기 설정이 저장되었습니다.", "success");
+    });
+
+    // Milestone save
+    $("milestoneSaveBtn")?.addEventListener("click", async () => {
+      let sid = BW.editor.getCurrentSceneId();
+      if (BW.editor.isContinuousMode()) {
+        sid = BW.editor.getActiveContinuousSceneId();
+      }
+      if (!sid) return;
+      await BW.editor.flushCurrent();
+      const label = $("milestoneLabelInput").value.trim() || "마일스톤";
+      const res = await BW.api.callApi("create_milestone", sid, label);
+      if (!res.ok) return showToast(res.error, "error");
+      showToast("마일스톤 스냅샷을 남겼습니다.", "success");
+      await openMilestoneModal();
+    });
+
+    // Trash modal
+    $("openTrashBtn")?.addEventListener("click", openTrashModal);
+    $("trashList")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".restore-trash-btn");
+      if (!btn) return;
+      const res = await BW.api.callApi("restore_trash", btn.dataset.trashId);
+      if (!res.ok) return showToast(res.error, "error");
+      BW.tree.renderTree(res.book);
+      $("trashModal")?.classList.add("hidden");
+      await BW.editor.openScene(res.document.scene_id);
+      showToast("휴지통에서 씬을 복구했습니다.", "success");
+    });
+
+    // Book create / open modal
+    $("bookSwitchRailBtn")?.addEventListener("click", () => $("bookModal")?.classList.remove("hidden"));
+    $("pickNewBookFolderBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("pick_book_folder");
+      if (res.ok && res.path) $("newBookFolderInput").value = res.path;
+    });
+    $("pickOpenBookFolderBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("pick_book_folder");
+      if (res.ok && res.path) $("openBookFolderInput").value = res.path;
+    });
+    $("createBookConfirmBtn")?.addEventListener("click", async () => {
+      const title = $("newBookTitleInput").value.trim();
+      const author = $("newBookAuthorInput").value.trim();
+      const folder = $("newBookFolderInput").value.trim();
+      const res = await BW.api.callApi("create_book", folder, title, author);
+      if (!res.ok) return showToast(res.error, "error");
+      $("bookModal")?.classList.add("hidden");
+      await applyBootstrapPayload(res);
+      showToast("새 책 공방이 생성되었습니다.", "success");
+    });
+    $("openBookConfirmBtn")?.addEventListener("click", async () => {
+      const folder = $("openBookFolderInput").value.trim();
+      const res = await BW.api.callApi("open_book", folder);
+      if (!res.ok) return showToast(res.error, "error");
+      $("bookModal")?.classList.add("hidden");
+      await applyBootstrapPayload(res);
+      showToast("책 공방을 열었습니다.", "success");
+    });
+    $("recentBooksList")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".open-recent-book-btn");
+      if (!btn) return;
+      const res = await BW.api.callApi("open_book", btn.dataset.bookPath);
+      if (!res.ok) return showToast(res.error, "error");
+      $("bookModal")?.classList.add("hidden");
+      await applyBootstrapPayload(res);
+    });
+
+    // Remote Google Drive book list helper & portable .zip import/export
+    async function loadRemoteBooks() {
+      const box = $("remoteBooksList");
+      const btn = $("loadRemoteBooksBtn");
+      if (btn) btn.disabled = true;
+      if (box) box.innerHTML = '<div style="font-size:12.5px; color:var(--muted);">Google Drive 책 목록을 조회하는 중…</div>';
+      try {
+        const res = await BW.api.callApi("list_remote_books");
+        if (!res.ok) {
+          if (box) box.innerHTML = `<div style="font-size:12.5px; color:var(--danger);">${escapeHtml(res.error || "조회 실패")}</div>`;
+          return;
+        }
+        const books = res.books || [];
+        if (!books.length) {
+          if (box) box.innerHTML = '<div style="font-size:12.5px; color:var(--muted);">Google Drive에 백업된 책이 없습니다.</div>';
+          return;
+        }
+        if (box) {
+          box.innerHTML = books
+            .map(
+              (b) => `
+                <div class="hold-row">
+                  <button class="hold-open-btn restore-remote-slug-btn" type="button" data-slug="${escapeHtml(b.slug)}">
+                    <strong>☁️ ${escapeHtml(b.slug)}</strong> · <span style="font-size:11.5px; color:var(--faint);">${escapeHtml((b.mod_time || b.latest_db || "").slice(0, 19).replace("T", " "))}</span>
+                  </button>
+                </div>
+              `
+            )
+            .join("");
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    $("loadRemoteBooksBtn")?.addEventListener("click", loadRemoteBooks);
+
+    // Enter shortcuts in modal form inputs
+    const bindEnterClick = (inputId, btnId) => {
+      $(inputId)?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.isComposing) {
+          e.preventDefault();
+          $(btnId)?.click();
+        }
+      });
+    };
+    bindEnterClick("newBookTitleInput", "createBookConfirmBtn");
+    bindEnterClick("newBookAuthorInput", "createBookConfirmBtn");
+    bindEnterClick("openBookFolderInput", "openBookConfirmBtn");
+    bindEnterClick("milestoneLabelInput", "milestoneSaveBtn");
+    bindEnterClick("bookSearchInput", "bookSearchPreviewBtn");
+
+    // Startup Google Login modal handlers
+    const dismissStartupLoginModal = () => {
+      $("googleLoginModal")?.classList.add("hidden");
+      if (!BW.state.hasBook) $("bookModal")?.classList.remove("hidden");
+    };
+    $("startupSkipLoginBtn")?.addEventListener("click", dismissStartupLoginModal);
+    $("closeGoogleLoginModalBtn")?.addEventListener("click", dismissStartupLoginModal);
+    $("startupGoogleLoginBtn")?.addEventListener("click", async () => {
+      const btn = $("startupGoogleLoginBtn");
+      const publicPc = Boolean($("startupPublicPcChk")?.checked);
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "브라우저 로그인 대기 중…";
+      }
+      try {
+        const res = await BW.api.callApi("login_gdrive", publicPc);
+        if (!res.ok) return showToast(res.error || "Google 로그인 실패", "error");
+        $("googleLoginModal")?.classList.add("hidden");
+        await BW.backup?.refresh?.();
+        showToast(
+          publicPc ? "공용 PC 모드로 로그인되었습니다." : "Google Drive 계정이 연결되었습니다.",
+          "success"
+        );
+        if (!BW.state.hasBook) {
+          $("bookModal")?.classList.remove("hidden");
+          await loadRemoteBooks();
+        } else {
+          await checkRemoteSyncAndPrompt();
+        }
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "🔑 Google로 로그인";
+        }
+      }
+    });
+
+    $("remoteBooksList")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest(".restore-remote-slug-btn");
+      if (!btn) return;
+      const slug = btn.dataset.slug;
+      const ok = await BW.ui.confirmDialog({
+        title: "Google Drive에서 책 내려받기",
+        message: `"${slug}" 책을 이 PC의 books 폴더에 내려받아 열까요?`,
+        confirmText: "내려받아 열기",
+      });
+      if (!ok) return;
+      const res = await BW.api.callApi("restore_remote_book", slug, "");
+      if (!res.ok) return showToast(res.error || "원격 책 복원 실패", "error");
+      $("bookModal")?.classList.add("hidden");
+      await applyBootstrapPayload(res);
+      showToast(`"${slug}" 책을 내려받아 열었습니다.`, "success");
+    });
+
+    $("importBookZipBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("import_book_zip", "", "");
+      if (res.cancelled) return;
+      if (!res.ok) return showToast(res.error || ".zip 가져오기 실패", "error");
+      $("bookModal")?.classList.add("hidden");
+      await applyBootstrapPayload(res);
+      showToast("휴대용 책 묶음(.zip)을 열었습니다.", "success");
+    });
+
+    $("exportBookZipBtn")?.addEventListener("click", async () => {
+      if (!BW.state.hasBook) return showToast("먼저 열려 있는 책이 있어야 합니다.", "error");
+      await BW.editor.flushCurrent();
+      const res = await BW.api.callApi("export_book_zip", "");
+      if (res.cancelled) return;
+      if (!res.ok) return showToast(res.error || ".zip 내보내기 실패", "error");
+      showToast(`휴대용 .zip 저장 완료: ${res.zip_path}`, "success");
+    });
+
+    // Backup & Proof view controls
+    $("verifyIntegrityBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("verify_integrity");
+      const badge = $("integrityStatusBadge");
+      const detail = $("integrityDetailBox");
+      if (!res.integrity) return showToast(res.error || "검증 실패", "error");
+      const info = res.integrity;
+      badge.textContent = info.ok ? "✓ 해시 체인 및 재연 무결성 통과" : "✗ 무결성 이상 감지";
+      badge.style.color = info.ok ? "var(--green)" : "var(--danger)";
+      detail.textContent = `저널 총 ${formatNumber(info.total_journal_rows)}건 · SQLite=${info.sqlite_integrity} · 최신 체인 해시: ${(info.latest_chain_hash || "").slice(0, 20)}…`;
+    });
+
+    $("createProofBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("create_daily_proof");
+      if (!res.ok) return showToast(res.error, "error");
+      await refreshProofList();
+      showToast(
+        res.proof.tsa_status === "stamped" ? "RFC 3161 시간 도장을 발급받았습니다." : "오프라인 상태로 .tsq 요청서를 저장했습니다.",
+        res.proof.tsa_status === "stamped" ? "success" : "info"
+      );
+    });
+
+    $("tsaEnabledToggle")?.addEventListener("change", async (e) => {
+      await BW.api.callApi("set_ui_prefs", null, null, Boolean(e.target.checked));
+    });
+
+    $("exportBookProofBtn")?.addEventListener("click", () => BW.replay.exportBookProof());
+
+    $("skipShutdownBackupBtn")?.addEventListener("click", async () => {
+      const btn = $("skipShutdownBackupBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "종료 중…";
+      }
+      await BW.api.callApi("skip_close_backup");
+    });
+
+    // Global keyboard shortcuts
+    document.addEventListener("keydown", async (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if (k === "s") {
+          e.preventDefault();
+          await BW.editor.flushCurrent();
+          showToast("원고를 안전하게 저장했습니다.", "success");
+          return;
+        }
+        if (k === "f" && e.shiftKey) {
+          e.preventDefault();
+          toggleFocusMode();
+          return;
+        }
+        if (k === "f" && !e.shiftKey) {
+          e.preventDefault();
+          BW.editor.openSearchBar(false);
+          return;
+        }
+        if (k === "h" && !e.shiftKey) {
+          e.preventDefault();
+          BW.editor.openSearchBar(true);
+          return;
+        }
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const k = e.key.toLowerCase();
+        if (k === "l") { e.preventDefault(); BW.editor.toggleManuscriptLock(); return; }
+        if (k === "x") { e.preventDefault(); BW.editor.moveSelectionToDrawer(); return; }
+      }
+      if (e.key === "Escape") {
+        if (!$("shutdownModal")?.classList.contains("hidden")) return;
+        if (BW.ui?.closeActiveDialog?.()) return;
+        if (!$("googleLoginModal")?.classList.contains("hidden")) {
+          $("googleLoginModal")?.classList.add("hidden");
+          if (!BW.state.hasBook) $("bookModal")?.classList.remove("hidden");
+          return;
+        }
+        moreMenu?.classList.remove("open");
+        themePop?.classList.add("hidden");
+        $("editorContextMenu")?.classList.add("hidden");
+        const openModals = document.querySelectorAll(".modal-backdrop:not(.hidden)");
+        if (openModals.length) {
+          openModals.forEach((m) => m.classList.add("hidden"));
+          BW.replay?.stopPlayback?.();
+          return;
+        }
+        if (!$("searchBar")?.classList.contains("hidden")) {
+          BW.editor?.closeSearchBar?.();
+          return;
+        }
+        if (document.body.classList.contains("focus-mode")) {
+          toggleFocusMode();
+        }
+      }
+    });
+  }
+
+  async function checkRemoteSyncAndPrompt() {
+    if (!BW.state.hasBook || BW.state.appMode === "guest") return;
+    const syncRes = await BW.api.callApi("check_remote_sync");
+    if (syncRes.ok && syncRes.has_newer) {
+      const ok = await BW.ui.confirmDialog({
+        title: "Google Drive 최신 작업본 감지",
+        message: `Google Drive에 이 PC보다 더 최신 백업(${syncRes.remote_latest_db})이 있습니다.\n최신본으로 바로 동기화해 이어서 집필할까요?\n(현재 로컬 원고는 자동 백업본으로 먼저 보관됩니다)`,
+        confirmText: "최신본 이어받기",
+        cancelText: "지금은 건너뛰기",
+      });
+      if (ok) {
+        const pulled = await BW.api.callApi("pull_remote_into_current");
+        if (!pulled.ok) {
+          showToast(pulled.error || "동기화 실패", "error");
+        } else {
+          await applyBootstrapPayload(pulled);
+          showToast("Google Drive 최신 작업본을 반영했습니다.", "success");
+        }
+      }
+    }
+  }
+
+  async function runBackgroundStartupChecks(boot) {
+    try {
+      if (boot.bg_backup_notice) {
+        showToast(boot.bg_backup_notice, "error");
+      }
+      const gstat = boot.gdrive_status || {};
+      if (gstat.oauth_configured && !gstat.signed_in) {
+        if ($("startupPublicPcChk")) {
+          $("startupPublicPcChk").checked = boot.app_mode === "guest";
+        }
+        $("bookModal")?.classList.add("hidden");
+        $("googleLoginModal")?.classList.remove("hidden");
+        return;
+      }
+      await checkRemoteSyncAndPrompt();
+      if (boot.app_state?.auto_check_updates && boot.app_state?.github_repo) {
+        await BW.backup?.checkForUpdates?.(true);
+      }
+    } catch (_err) {
+      // Background checks must never block the editor
+    }
+  }
+
+  async function init() {
+    try {
+      setupResponsiveSidebars();
+      BW.tree.bindTreeEvents();
+      BW.editor.bindEditorEvents();
+      BW.inspector.bindInspectorEvents();
+      BW.macros.initMacrosModal();
+      BW.replay.bindReplayEvents();
+      BW.publish.bindPublishEvents();
+      BW.backup.bindBackupEvents();
+      bindGlobalUi();
+
+      await BW.api.waitForBridge();
+      const boot = await BW.api.callApi("get_bootstrap");
+      await applyBootstrapPayload(boot);
+      if (boot && boot.ok) {
+        setTimeout(() => runBackgroundStartupChecks(boot), 400);
+      }
+    } catch (err) {
+      console.error("BookWorkshop init failed:", err);
+      showToast(`초기화 오류: ${err && err.message ? err.message : err}`, "error");
+    }
+  }
+
+  function renderShutdownProgress(payload) {
+    const info = payload || {};
+    const modal = $("shutdownModal");
+    if (!modal) return;
+    if (modal.classList.contains("hidden")) {
+      const skipResetBtn = $("skipShutdownBackupBtn");
+      if (skipResetBtn) {
+        skipResetBtn.disabled = false;
+        skipResetBtn.textContent = "백업 건너뛰고 바로 종료";
+      }
+      modal.classList.remove("hidden");
+    }
+    const statusEl = $("shutdownStatusText");
+    if (statusEl && info.detail) {
+      statusEl.textContent = info.detail;
+    }
+    const fill = $("shutdownProgressFill");
+    if (fill && typeof info.percent === "number") {
+      const pct = Math.max(0, Math.min(100, info.percent));
+      fill.style.width = `${pct}%`;
+    }
+    const skipBtn = $("skipShutdownBackupBtn");
+    if (skipBtn) {
+      skipBtn.classList.toggle("hidden", !info.can_skip);
+    }
+    const stepOrder = ["flush", "snapshot", "proof", "upload"];
+    const step = String(info.step || "flush");
+    const activeIdx = stepOrder.indexOf(step);
+    document.querySelectorAll("#shutdownStepsList li").forEach((li) => {
+      const name = li.dataset.step;
+      const idx = stepOrder.indexOf(name);
+      li.classList.remove("active", "done", "error");
+      if (step === "done") {
+        li.classList.add("done");
+      } else if (step === "error") {
+        li.classList.add(name === "upload" ? "error" : "done");
+      } else if (activeIdx >= 0) {
+        if (idx < activeIdx) li.classList.add("done");
+        else if (idx === activeIdx) li.classList.add("active");
+      }
+    });
+  }
+
+  BW.onShutdownProgress = renderShutdownProgress;
+
+  BW.app = {
+    applyBootstrapPayload,
+    switchView,
+    closeMobileOverlays,
+    handleAndroidBack,
+    reloadFromBackend: async () => {
+      const boot = await BW.api.callApi("get_bootstrap");
+      await applyBootstrapPayload(boot);
+    },
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BookWorkshop</string>
+    <string name="loading_message">BookWorkshop 작업실을 준비하는 중…</string>
+</resources>

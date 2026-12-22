@@ -1,0 +1,90 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("com.chaquo.python")
+}
+
+val syncBookWorkshopPython by tasks.registering(Sync::class) {
+    description = "Sync shared Python backend from ../app into Chaquopy python source root"
+    from(rootProject.file("../app")) {
+        include("*.py")
+        exclude("**/__pycache__/**", "**/*.pyc", "**/*.pyo", "**/client_secret.json")
+    }
+    into(layout.projectDirectory.dir("src/main/python/app"))
+}
+
+val syncBookWorkshopWebAssets by tasks.registering(Sync::class) {
+    description = "Sync shared HTML/CSS/JS UI from ../app/web into Android assets"
+    from(rootProject.file("../app/web")) {
+        exclude("**/.DS_Store")
+    }
+    into(layout.projectDirectory.dir("src/main/assets/web"))
+}
+
+android {
+    namespace = "com.bookworkshop.android"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.bookworkshop.android"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0.2-android-proto"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    buildTypes {
+        debug {
+            isMinifyEnabled = false
+        }
+        release {
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDirs("src/main/assets")
+        }
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.10"
+        val buildPyProp = providers.gradleProperty("chaquopyBuildPython").orNull
+        if (!buildPyProp.isNullOrBlank()) {
+            buildPython(buildPyProp)
+        }
+        // Pure stdlib prototype: no external pip wheels required.
+        // Optional future packages (e.g., python-docx) can be added here.
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(syncBookWorkshopPython, syncBookWorkshopWebAssets)
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.browser:browser:1.8.0")
+}

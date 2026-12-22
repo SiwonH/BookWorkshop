@@ -1,0 +1,170 @@
+/* BookWorkshop Lite — 10 Palettes x Light/Dark (20 Theme Combinations) */
+
+:root {
+  --editor-font-family: "Noto Serif KR", "Nanum Myeongjo", "Batang", serif;
+  --editor-font-size: 19px;
+  --editor-line-height: 2.0;
+  --indent-step: 2em;
+}
+
+html[data-theme="light"] {
+  --memo-shadow: 0 2px 8px rgba(0, 0, 0, 0.07);
+  --danger: #cf4452;
+  --danger-soft: rgba(207, 68, 82, 0.12);
+  --warn: #c78642;
+  --track-del-bg: rgba(207, 68, 82, 0.14);
+  --track-del-text: #b83240;
+  --track-ins-bg: rgba(56, 142, 108, 0.16);
+  --track-ins-text: #226b4e;
+}
+
+html[data-theme="dark"] {
+  --memo-shadow: 0 3px 10px rgba(0, 0, 0, 0.3);
+  --danger: #f07b85;
+  --danger-soft: rgba(240, 123, 133, 0.16);
+  --warn: #e0a360;
+  --track-del-bg: rgba(240, 123, 133, 0.2);
+  --track-del-text: #ff9ba3;
+  --track-ins-bg: rgba(122, 211, 168, 0.18);
+  --track-ins-text: #8ce2b7;
+}
+
+/* 1. 블러썸 파스텔 핑크 */
+html[data-palette="pink"][data-theme="light"] {
+  --bg: #f6e7ec; --surface: #fcf4f6; --surface-2: #f3dfe6; --surface-3: #ebd0da;
+  --paper: #fffafb; --line: #e4cad3; --text: #342228; --muted: #785b66; --faint: #a1838e;
+  --accent: #d46887; --accent-soft: rgba(212, 104, 135, 0.14); --green: #388e6c;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #2a1c21;
+}
+html[data-palette="pink"][data-theme="dark"] {
+  --bg: #181215; --surface: #21181c; --surface-2: #2b2025; --surface-3: #36282f;
+  --paper: #1e161a; --line: #3e2e36; --text: #f3e7ec; --muted: #b59aa5; --faint: #826973;
+  --accent: #f09bb4; --accent-soft: rgba(240, 155, 180, 0.16); --green: #7ad3a8;
+  --memo-paper-bg: #31242a; --memo-paper-text: #f7edf1;
+}
+
+/* 2. 피치 블러썸 */
+html[data-palette="peach"][data-theme="light"] {
+  --bg: #f6e6df; --surface: #fcf4f0; --surface-2: #f3dfd6; --surface-3: #ead0c5;
+  --paper: #fffaf7; --line: #e2ccc2; --text: #362520; --muted: #7b6057; --faint: #a3877e;
+  --accent: #d66f65; --accent-soft: rgba(214, 111, 101, 0.14); --green: #3a8b67;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #2e1f1b;
+}
+html[data-palette="peach"][data-theme="dark"] {
+  --bg: #181312; --surface: #221a18; --surface-2: #2c211f; --surface-3: #382a27;
+  --paper: #1e1715; --line: #3f302c; --text: #f2e6e1; --muted: #b69d94; --faint: #836b63;
+  --accent: #f0a196; --accent-soft: rgba(240, 161, 150, 0.16); --green: #79cfa4;
+  --memo-paper-bg: #322623; --memo-paper-text: #f6ebe6;
+}
+
+/* 3. 라벤더 미스트 */
+html[data-palette="lavender"][data-theme="light"] {
+  --bg: #ede9f6; --surface: #f7f4fc; --surface-2: #e6dff3; --surface-3: #d9cfec;
+  --paper: #fcfbff; --line: #d7cee8; --text: #272136; --muted: #675e7d; --faint: #9187a6;
+  --accent: #8563c7; --accent-soft: rgba(133, 99, 199, 0.14); --green: #358a6b;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #231d30;
+}
+html[data-palette="lavender"][data-theme="dark"] {
+  --bg: #14121c; --surface: #1c1926; --surface-2: #252133; --surface-3: #302b42;
+  --paper: #191622; --line: #36304b; --text: #ece7f5; --muted: #a39ab8; --faint: #726987;
+  --accent: #b79cf2; --accent-soft: rgba(183, 156, 242, 0.16); --green: #78cfa8;
+  --memo-paper-bg: #2a2538; --memo-paper-text: #f0ecf8;
+}
+
+/* 4. 파우더 스카이 */
+html[data-palette="sky"][data-theme="light"] {
+  --bg: #e7f0f7; --surface: #f4f9fc; --surface-2: #dce9f3; --surface-3: #cddfeb;
+  --paper: #fbfdff; --line: #cad9e6; --text: #1e2a36; --muted: #586c7e; --faint: #8296a8;
+  --accent: #4a89c2; --accent-soft: rgba(74, 137, 194, 0.14); --green: #2c8a6b;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #1b2631;
+}
+html[data-palette="sky"][data-theme="dark"] {
+  --bg: #10161d; --surface: #171f29; --surface-2: #1f2936; --surface-3: #283546;
+  --paper: #141b24; --line: #2b384a; --text: #e4edf5; --muted: #90a4b8; --faint: #62758a;
+  --accent: #85bff0; --accent-soft: rgba(133, 191, 240, 0.16); --green: #6fd1a6;
+  --memo-paper-bg: #232f3d; --memo-paper-text: #e9f1f8;
+}
+
+/* 5. 버터 밀크 */
+html[data-palette="butter"][data-theme="light"] {
+  --bg: #f4eedb; --surface: #fbf8ee; --surface-2: #ede4cc; --surface-3: #e3d7b8;
+  --paper: #fffdf5; --line: #ddd2b4; --text: #2f291c; --muted: #6f654e; --faint: #968b72;
+  --accent: #b88424; --accent-soft: rgba(184, 132, 36, 0.13); --green: #38885e;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #2a2418;
+}
+html[data-palette="butter"][data-theme="dark"] {
+  --bg: #161510; --surface: #1f1d16; --surface-2: #29261d; --surface-3: #343025;
+  --paper: #1b1913; --line: #383327; --text: #f0ece0; --muted: #aba38e; --faint: #78715e;
+  --accent: #e6c670; --accent-soft: rgba(230, 198, 112, 0.15); --green: #78cc99;
+  --memo-paper-bg: #2e2a20; --memo-paper-text: #f4f0e4;
+}
+
+/* 6. 포레스트 & 세이지 */
+html[data-palette="forest"][data-theme="light"] {
+  --bg: #e8efe6; --surface: #f4f8f3; --surface-2: #dde7da; --surface-3: #cfdccb;
+  --paper: #fbfdfb; --line: #c7d6c4; --text: #202822; --muted: #5a6a5e; --faint: #829386;
+  --accent: #3d7d5c; --accent-soft: rgba(61, 125, 92, 0.13); --green: #2c7a52;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #1c241e;
+}
+html[data-palette="forest"][data-theme="dark"] {
+  --bg: #111513; --surface: #171d1a; --surface-2: #1e2622; --surface-3: #27312c;
+  --paper: #141916; --line: #2a352f; --text: #e7ece9; --muted: #93a39a; --faint: #64756c;
+  --accent: #7ec49b; --accent-soft: rgba(126, 196, 155, 0.15); --green: #7ec49b;
+  --memo-paper-bg: #252f29; --memo-paper-text: #eef3f0;
+}
+
+/* 7. 에스프레소 & 세피아 */
+html[data-palette="sepia"][data-theme="light"] {
+  --bg: #efe6d6; --surface: #f6efe2; --surface-2: #e9decb; --surface-3: #dfd2bc;
+  --paper: #faf4e8; --line: #d7c9b2; --text: #2e241d; --muted: #6e5d50; --faint: #968374;
+  --accent: #a8552d; --accent-soft: rgba(168, 85, 45, 0.12); --green: #2f7d58;
+  --memo-paper-bg: #fffdf7; --memo-paper-text: #261d16;
+}
+html[data-palette="sepia"][data-theme="dark"] {
+  --bg: #171311; --surface: #1f1916; --surface-2: #28201c; --surface-3: #332924;
+  --paper: #1b1613; --line: #382d27; --text: #ede4db; --muted: #aa998c; --faint: #77685d;
+  --accent: #d98a5c; --accent-soft: rgba(217, 138, 92, 0.15); --green: #72c493;
+  --memo-paper-bg: #312722; --memo-paper-text: #f3ebe3;
+}
+
+/* 8. 클래식 골드 */
+html[data-palette="gold"][data-theme="light"] {
+  --bg: #eee9df; --surface: #f9f7f2; --surface-2: #eae4d8; --surface-3: #dfd7c7;
+  --paper: #fcfbf8; --line: #d7cfc1; --text: #28241f; --muted: #6d675e; --faint: #8f877a;
+  --accent: #976720; --accent-soft: rgba(151, 103, 32, 0.12); --green: #25875c;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #24201b;
+}
+html[data-palette="gold"][data-theme="dark"] {
+  --bg: #0e1116; --surface: #151a21; --surface-2: #1b222c; --surface-3: #232c38;
+  --paper: #13171e; --line: #2c3644; --text: #edf1f7; --muted: #96a2b3; --faint: #687586;
+  --accent: #d6a85f; --accent-soft: rgba(214, 168, 95, 0.14); --green: #61d29a;
+  --memo-paper-bg: #252d39; --memo-paper-text: #f1f4f9;
+}
+
+/* 9. 노르딕 잉크 */
+html[data-palette="nordic"][data-theme="light"] {
+  --bg: #eaeef5; --surface: #f6f8fb; --surface-2: #e3e8f0; --surface-3: #d6dde9;
+  --paper: #ffffff; --line: #d1d8e5; --text: #1e2430; --muted: #5f697c; --faint: #8791a4;
+  --accent: #3b66b5; --accent-soft: rgba(59, 102, 181, 0.12); --green: #21835b;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #1b212c;
+}
+html[data-palette="nordic"][data-theme="dark"] {
+  --bg: #12161f; --surface: #181d28; --surface-2: #1f2634; --surface-3: #283142;
+  --paper: #141923; --line: #2c3547; --text: #e6eaf2; --muted: #939eb4; --faint: #657188;
+  --accent: #7aa2f7; --accent-soft: rgba(122, 162, 247, 0.15); --green: #6ad0a5;
+  --memo-paper-bg: #242c3b; --memo-paper-text: #eaf0f7;
+}
+
+/* 10. 모노크롬 & 주홍 인장 */
+html[data-palette="mono"][data-theme="light"] {
+  --bg: #ededf0; --surface: #f8f8fa; --surface-2: #e6e6ea; --surface-3: #dadae0;
+  --paper: #ffffff; --line: #d8d8de; --text: #1a1a1c; --muted: #64646b; --faint: #8e8e96;
+  --accent: #c94a38; --accent-soft: rgba(201, 74, 56, 0.11); --green: #288156;
+  --memo-paper-bg: #ffffff; --memo-paper-text: #18181a;
+}
+html[data-palette="mono"][data-theme="dark"] {
+  --bg: #161618; --surface: #1d1d20; --surface-2: #252529; --surface-3: #2f2f34;
+  --paper: #19191c; --line: #313136; --text: #e4e4e7; --muted: #9898a1; --faint: #6a6a73;
+  --accent: #e06c53; --accent-soft: rgba(224, 108, 83, 0.15); --green: #67c593;
+  --memo-paper-bg: #2a2a2f; --memo-paper-text: #ededf0;
+}

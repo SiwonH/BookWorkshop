@@ -1,0 +1,35 @@
+# Python / Build / Runtime artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+releases/
+*.exe
+*.exe.new*
+*.log
+.pytest_cache/
+
+# Local user manuscripts, secrets & test data
+books/
+test_books/
+reference/
+*.db-wal
+*.db-shm
+client_secret*.json
+gdrive_oauth_client.json
+gdrive_token.json
+
+# Android generated / build artifacts
+android/app/src/main/python/
+android/app/src/main/assets/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store

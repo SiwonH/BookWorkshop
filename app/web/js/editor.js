@@ -1,0 +1,1486 @@
+/* BookWorkshop Lite — Korean Paper-Sheet Editor, Track Review, Indents, Search & Chapter Continuous View */
+"use strict";
+
+(function () {
+  const BW = window.BW;
+  const { $, countMetrics, diffStrings, escapeHtml, formatNumber, showToast } = BW.util;
+
+  const editorState = {
+    sceneId: null,
+    serverRevision: 0,
+    diskRevision: 0,
+    lastQueuedContent: "",
+    lineIndents: [],
+    queue: [],
+    processing: false,
+    retryTimer: null,
+    indentSaveTimer: null,
+    indentDirty: false,
+    fileCheckTimer: null,
+    isComposing: false,
+    activeMacro: null,
+    manuscriptLocked: false,
+    undoStack: [],
+    redoStack: [],
+    searchMatches: [],
+    searchIdx: -1,
+    activeChapterEditor: null, // used when cursor is inside continuous chapter view
+    continuousEditors: [],
+    continuousChapterTitle: "",
+  };
+
+  // ---------------- DOM <-> Plain Text & Caret Math ----------------
+  function directEditorLines(root) {
+    return [...(root ? root.childNodes : [])];
+  }
+
+  function lineText(node) {
+    if (!node) return "";
+    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || "";
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.tagName === "BR") return "";
+      let text = "";
+      for (const child of node.childNodes) text += lineText(child);
+      return text;
+    }
+    return "";
+  }
+
+  function readEditorModel(root = $("manuscriptEditor")) {
+    const nodes = directEditorLines(root);
+    if (!nodes.length) return { lines: [""], indents: [0] };
+    const lines = [];
+    const indents = [];
+    for (const node of nodes) {
+      const parts = lineText(node).replace(/\r/g, "").split("\n");
+      const level = node.nodeType === Node.ELEMENT_NODE ? Number(node.dataset.indentLevel || 0) : 0;
+      for (const part of parts) {
+        lines.push(part);
+        indents.push(Number.isInteger(level) ? Math.max(0, Math.min(8, level)) : 0);
+      }
+    }
+    return { lines, indents };
+  }
+
+  function editorPlainText(root = $("manuscriptEditor")) {
+    return readEditorModel(root).lines.join("\n");
+  }
+
+  function normalizedLineIndents(content, indents) {
+    const count = String(content || "").split("\n").length;
+    const src = Array.isArray(indents) ? indents : [];
+    return Array.from({ length: count }, (_, idx) => Math.max(0, Math.min(8, Number(src[idx] || 0))));
+  }
+
+  function trimmedLineIndents(indents = editorState.lineIndents) {
+    const out = (indents || []).slice();
+    while (out.length && out[out.length - 1] === 0) out.pop();
+    return out;
+  }
+
+  function topLevelLine(root, node) {
+    let cur = node;
+    while (cur && cur.parentNode !== root) cur = cur.parentNode;
+    return cur && cur.parentNode === root ? cur : null;
+  }
+
+  function offsetWithinLine(line, targetNode, targetOffset) {
+    if (!line || !targetNode) return 0;
+    if (targetNode === line) {
+      let acc = 0;
+      const children = line.childNodes;
+      const limit = Math.max(0, Math.min(children.length, targetOffset));
+      for (let i = 0; i < limit; i += 1) acc += lineText(children[i]).length;
+      return acc;
+    }
+
+    let acc = 0;
+    const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      if (node === targetNode) {
+        return acc + Math.max(0, Math.min((node.nodeValue || "").length, targetOffset));
+      }
+      acc += (node.nodeValue || "").length;
+      node = walker.nextNode();
+    }
+    return acc;
+  }
+
+  function offsetFromDomPosition(root, node, offset) {
+    const lines = directEditorLines(root);
+    if (node === root) {
+      const before = lines.slice(0, Math.max(0, Math.min(lines.length, offset)));
+      return before.reduce((sum, ln) => sum + lineText(ln).length, 0) + Math.max(0, before.length - 1);
+    }
+    const line = topLevelLine(root, node);
+    const idx = lines.indexOf(line);
+    if (idx < 0) return 0;
+    const base = lines.slice(0, idx).reduce((sum, item) => sum + lineText(item).length + 1, 0);
+    return base + offsetWithinLine(line, node, offset);
+  }
+
+  function selectionOffsets(root = $("manuscriptEditor")) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !root || !root.contains(sel.anchorNode)) {
+      return { start: 0, end: 0 };
+    }
+    const range = sel.getRangeAt(0);
+    return {
+      start: offsetFromDomPosition(root, range.startContainer, range.startOffset),
+      end: offsetFromDomPosition(root, range.endContainer, range.endOffset),
+    };
+  }
+
+  function domPositionForOffset(root, offset) {
+    const lines = directEditorLines(root);
+    let remaining = Math.max(0, offset);
+    for (const line of lines) {
+      const len = lineText(line).length;
+      if (remaining <= len) {
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        let node = walker.nextNode();
+        let local = remaining;
+        while (node) {
+          const size = node.nodeValue ? node.nodeValue.length : 0;
+          if (local <= size) return { node, offset: local };
+          local -= size;
+          node = walker.nextNode();
+        }
+        return { node: line, offset: 0 };
+      }
+      remaining -= len + 1;
+    }
+    const last = lines[lines.length - 1] || root;
+    return { node: last, offset: last.childNodes.length };
+  }
+
+  function setSelection(root, start, end = start) {
+    const sel = window.getSelection();
+    if (!sel || !root) return;
+    const begin = domPositionForOffset(root, start);
+    const finish = domPositionForOffset(root, end);
+    const range = document.createRange();
+    try {
+      range.setStart(begin.node, begin.offset);
+      range.setEnd(finish.node, finish.offset);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (_err) {
+      // Ignore transient selection range errors during DOM rebuild
+    }
+  }
+
+  function ensureCaretVisible(root) {
+    const scrollBox = $("editorScroll");
+    const sel = window.getSelection();
+    if (!scrollBox || !sel || !sel.rangeCount || !root.contains(sel.anchorNode)) return;
+    const range = sel.getRangeAt(0).cloneRange();
+    range.collapse(false);
+    let rect = range.getBoundingClientRect();
+    if (!rect || (!rect.height && !rect.width)) {
+      const line = topLevelLine(root, sel.anchorNode);
+      if (line) rect = line.getBoundingClientRect();
+    }
+    if (!rect) return;
+    const boxRect = scrollBox.getBoundingClientRect();
+    const topMargin = 48;
+    const bottomMargin = Math.max(160, Math.round(boxRect.height * 0.28));
+    if (rect.bottom > boxRect.bottom - bottomMargin) {
+      scrollBox.scrollTop += rect.bottom - (boxRect.bottom - bottomMargin);
+    } else if (rect.top < boxRect.top + topMargin) {
+      scrollBox.scrollTop -= boxRect.top + topMargin - rect.top;
+    }
+  }
+
+  // ---------------- Line Rendering (Scene Break & Search Hits) ----------------
+  function appendTextWithSearchHits(parent, text, lineStart, searchRanges) {
+    if (!text) return;
+    if (!searchRanges || !searchRanges.length) {
+      parent.append(document.createTextNode(text));
+      return;
+    }
+    const lineEnd = lineStart + text.length;
+    const active = searchRanges.filter((m) => m.start < lineEnd && m.end > lineStart);
+    if (!active.length) {
+      parent.append(document.createTextNode(text));
+      return;
+    }
+    let cursor = 0;
+    for (const m of active) {
+      const s = Math.max(0, m.start - lineStart);
+      const e = Math.min(text.length, m.end - lineStart);
+      if (s > cursor) parent.append(document.createTextNode(text.slice(cursor, s)));
+      if (e > s) {
+        const mark = document.createElement("mark");
+        mark.className = "search-hit";
+        mark.textContent = text.slice(s, e);
+        parent.append(mark);
+        cursor = e;
+      }
+    }
+    if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
+  }
+
+  function appendLineContent(lineEl, text, lineStart, searchRanges) {
+    if (!text) {
+      lineEl.append(document.createElement("br"));
+    } else {
+      appendTextWithSearchHits(lineEl, text, lineStart, searchRanges);
+    }
+  }
+
+  function renderLinesInto(root, content, indents, selStart = 0, selEnd = selStart, options = {}) {
+    const scrollBox = $("editorScroll");
+    const scrollTop = scrollBox ? scrollBox.scrollTop : 0;
+    const norm = String(content || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    const lines = norm.split("\n");
+    const levels = normalizedLineIndents(norm, indents);
+    const searchRanges = options.searchRanges || [];
+
+    const fragment = document.createDocumentFragment();
+    let lineStart = 0;
+    lines.forEach((text, index) => {
+      const lineEl = document.createElement("div");
+      lineEl.className = "editor-line";
+      if (text.trim() === "* * *" || text.trim() === "***") {
+        lineEl.classList.add("is-scene-break");
+      }
+      lineEl.dataset.indentLevel = String(levels[index]);
+      lineEl.style.setProperty("--indent-level", String(levels[index]));
+      appendLineContent(lineEl, text, lineStart, searchRanges);
+      fragment.append(lineEl);
+      lineStart += text.length + 1;
+    });
+
+    root.replaceChildren(fragment);
+    if (options.restoreSelection !== false) {
+      setSelection(root, Math.min(selStart, norm.length), Math.min(selEnd, norm.length));
+    }
+    if (scrollBox && options.keepScroll !== false) scrollBox.scrollTop = scrollTop;
+    if (options.revealCaret) requestAnimationFrame(() => ensureCaretVisible(root));
+    return levels;
+  }
+
+  function renderSingleEditor(content, indents = editorState.lineIndents, selStart = 0, selEnd = selStart, options = {}) {
+    const editor = $("manuscriptEditor");
+    if (!editor) return;
+    editorState.lineIndents = renderLinesInto(editor, content, indents, selStart, selEnd, {
+      ...options,
+      searchRanges: editorState.searchMatches,
+    });
+  }
+
+  // ---------------- Save Status & Operation Queue ----------------
+  function setSaveStatus(kind, text) {
+    const pill = $("saveStatusPill");
+    const label = $("saveStatusText");
+    if (pill) pill.className = `status-pill ${kind}`;
+    if (label) label.textContent = text;
+  }
+
+  function updateFooterAndInspector(content = editorPlainText()) {
+    const m = countMetrics(content);
+    const footer = $("footerMetricsText");
+    if (footer) {
+      footer.textContent = `현재 ${formatNumber(m.with_spaces)}자 · 공백 제외 ${formatNumber(m.without_spaces)}자 · r${editorState.serverRevision}`;
+    }
+    if (editorState.sceneId) {
+      BW.tree?.updateSceneMetricsInBook(
+        editorState.sceneId,
+        m,
+        editorState.serverRevision,
+        editorState.serverRevision > editorState.diskRevision
+      );
+    }
+    BW.inspector?.updateStats(m, editorState.serverRevision);
+  }
+
+  function scheduleFileStatusCheck() {
+    clearTimeout(editorState.fileCheckTimer);
+    editorState.fileCheckTimer = setTimeout(async () => {
+      if (!editorState.sceneId || editorState.queue.length || editorState.processing) return;
+      const res = await BW.api.callApi("open_scene", editorState.sceneId);
+      if (res.ok && res.document) {
+        editorState.diskRevision = res.document.disk_revision;
+        if (!res.document.dirty) {
+          setSaveStatus("saved", `SQLite 저널 · MD 저장됨 r${res.document.disk_revision}`);
+        }
+      }
+    }, 850);
+  }
+
+  function enqueueContentChange(nextContent) {
+    if (!editorState.sceneId || nextContent === editorState.lastQueuedContent) return;
+    const op = diffStrings(editorState.lastQueuedContent, nextContent);
+    editorState.lastQueuedContent = nextContent;
+    editorState.queue.push(op);
+    setSaveStatus("saving", `SQLite 저널 기록 중 (${editorState.queue.length})…`);
+    updateFooterAndInspector(nextContent);
+    processQueue();
+  }
+
+  async function processQueue() {
+    if (editorState.processing || !editorState.sceneId) return;
+    editorState.processing = true;
+    clearTimeout(editorState.retryTimer);
+    try {
+      while (editorState.queue.length) {
+        const op = editorState.queue[0];
+        const res = await BW.api.callApi(
+          "apply_operation",
+          editorState.sceneId,
+          editorState.serverRevision,
+          op.start_offset,
+          op.delete_count,
+          op.insert_text
+        );
+        if (!res.ok) {
+          setSaveStatus("error", `저장 재시도 중: ${res.error}`);
+          editorState.retryTimer = setTimeout(processQueue, 1200);
+          return;
+        }
+        if (res.conflict) {
+          showToast("문서 리비전 충돌이 감지되어 최신 본문으로 동기화합니다.", "error");
+          editorState.queue = [];
+          await openScene(editorState.sceneId);
+          return;
+        }
+        editorState.serverRevision = res.state.revision;
+        editorState.diskRevision = res.state.disk_revision;
+        editorState.queue.shift();
+        setSaveStatus(
+          editorState.queue.length ? "saving" : "saved",
+          editorState.queue.length ? `SQLite 대기 ${editorState.queue.length}건` : `SQLite 저널 저장됨 · MD 반영 대기`
+        );
+        updateFooterAndInspector();
+      }
+    } finally {
+      editorState.processing = false;
+    }
+    if (!editorState.queue.length) scheduleFileStatusCheck();
+  }
+
+  async function waitForQueue(timeoutMs = 8000) {
+    const start = Date.now();
+    processQueue();
+    while ((editorState.processing || editorState.queue.length) && Date.now() - start < timeoutMs) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return !editorState.processing && !editorState.queue.length;
+  }
+
+  function scheduleLineIndentSave() {
+    editorState.indentDirty = true;
+    clearTimeout(editorState.indentSaveTimer);
+    const sid = editorState.sceneId;
+    const trimmed = trimmedLineIndents(editorState.lineIndents);
+    editorState.indentSaveTimer = setTimeout(async () => {
+      editorState.indentSaveTimer = null;
+      if (!sid) return;
+      const res = await BW.api.callApi("set_line_indents", sid, trimmed);
+      if (res && res.ok && editorState.sceneId === sid && !editorState.indentSaveTimer) {
+        editorState.indentDirty = false;
+      }
+    }, 350);
+  }
+
+  async function flushCurrent() {
+    if (BW.state.activeChapterContinuousId) {
+      let ok = true;
+      let anyFlushed = false;
+      for (const local of editorState.continuousEditors) {
+        const hadPending = local.queue.length > 0 || local.processing;
+        const drained = await local.waitLocal();
+        if (!drained) ok = false;
+        await local.flushIndentNow();
+        if (hadPending || local.diskRevision !== local.serverRevision) {
+          const res = await BW.api.callApi("flush_scene", local.sceneId);
+          if (res.ok && res.document) {
+            local.diskRevision = res.document.disk_revision;
+          }
+          if (!res.ok) ok = false;
+          anyFlushed = true;
+        }
+      }
+      if (ok && anyFlushed && editorState.continuousEditors.length) {
+        setSaveStatus("saved", "이어 보기 · MD 저장 완료");
+      }
+      return ok;
+    }
+
+    if (!editorState.sceneId) return true;
+    const hadPending = editorState.queue.length > 0 || editorState.processing;
+    const drained = await waitForQueue();
+    if (editorState.indentDirty || editorState.indentSaveTimer) {
+      clearTimeout(editorState.indentSaveTimer);
+      editorState.indentSaveTimer = null;
+      const indRes = await BW.api.callApi(
+        "set_line_indents",
+        editorState.sceneId,
+        trimmedLineIndents(editorState.lineIndents)
+      );
+      if (indRes && indRes.ok) {
+        editorState.indentDirty = false;
+      }
+    }
+    if (!hadPending && editorState.diskRevision === editorState.serverRevision) {
+      return drained;
+    }
+    const res = await BW.api.callApi("flush_scene", editorState.sceneId);
+    if (res.ok && res.document) {
+      editorState.diskRevision = res.document.disk_revision;
+      setSaveStatus("saved", `SQLite 저널 · MD 저장됨 r${res.document.disk_revision}`);
+      updateFooterAndInspector();
+    }
+    return Boolean(res.ok);
+  }
+
+  function flushPendingSyncKickoff() {
+    if (BW.state.activeChapterContinuousId) {
+      for (const local of editorState.continuousEditors) {
+        local.drainLocal();
+        if (local.indentSaveTimer) local.flushIndentNow();
+      }
+      return;
+    }
+    if (!editorState.sceneId) return;
+    if (editorState.queue.length && !editorState.processing) processQueue();
+    if (editorState.indentSaveTimer) {
+      clearTimeout(editorState.indentSaveTimer);
+      editorState.indentSaveTimer = null;
+      BW.api.callApi("set_line_indents", editorState.sceneId, trimmedLineIndents(editorState.lineIndents));
+    }
+  }
+
+  // ---------------- Undo / Redo & Commit ----------------
+  function currentSnapshot() {
+    const sel = selectionOffsets();
+    return {
+      content: editorPlainText(),
+      indents: editorState.lineIndents.slice(),
+      selectionStart: sel.start,
+      selectionEnd: sel.end,
+    };
+  }
+
+  function pushUndoSnapshot(snap = currentSnapshot()) {
+    const prev = editorState.undoStack[editorState.undoStack.length - 1];
+    if (
+      prev &&
+      prev.content === snap.content &&
+      prev.selectionStart === snap.selectionStart &&
+      prev.selectionEnd === snap.selectionEnd &&
+      JSON.stringify(prev.indents) === JSON.stringify(snap.indents)
+    ) {
+      return;
+    }
+    editorState.undoStack.push(snap);
+    if (editorState.undoStack.length > 300) editorState.undoStack.shift();
+    editorState.redoStack = [];
+  }
+
+  function applySnapshot(snap) {
+    editorState.activeMacro = null;
+    const before = editorPlainText();
+    renderSingleEditor(snap.content, snap.indents, snap.selectionStart, snap.selectionEnd);
+    if (snap.content !== before) enqueueContentChange(snap.content);
+    scheduleLineIndentSave();
+    updateFooterAndInspector(snap.content);
+    $("manuscriptEditor")?.focus();
+  }
+
+  function commitEditorEdit(nextValue, selStart, selEnd = selStart, nextIndents = editorState.lineIndents, recordHistory = true, options = {}) {
+    const before = editorPlainText();
+    if (recordHistory) pushUndoSnapshot();
+    renderSingleEditor(nextValue, nextIndents, selStart, selEnd, options);
+    if (nextValue !== before) enqueueContentChange(nextValue);
+    scheduleLineIndentSave();
+    updateFooterAndInspector(nextValue);
+    if (options.keepFocus !== false) $("manuscriptEditor")?.focus();
+  }
+
+  function macroContext() {
+    return {
+      activeSceneId: editorState.sceneId,
+      isComposing: editorState.isComposing,
+      activeMacro: editorState.activeMacro,
+      setActiveMacro: (v) => { editorState.activeMacro = v; },
+      getSelection: () => selectionOffsets(),
+      getValue: () => editorPlainText(),
+      getIndents: () => editorState.lineIndents,
+      commitEdit: (next, s, e, indents, hist, opts) => commitEditorEdit(next, s, e, indents, hist, opts),
+    };
+  }
+
+  // ---------------- Manuscript Lock, Selection Metrics & Move to Drawer ----------------
+  function syncManuscriptLockDom() {
+    const locked = Boolean(editorState.manuscriptLocked);
+    const editor = $("manuscriptEditor");
+    if (editor) {
+      editor.contentEditable = locked ? "false" : "true";
+      editor.dataset.locked = locked ? "true" : "false";
+    }
+    $("singleSceneSheet")?.classList.toggle("is-locked", locked);
+    for (const local of editorState.continuousEditors) {
+      if (local.editorEl) {
+        local.editorEl.contentEditable = locked ? "false" : "true";
+      }
+    }
+  }
+
+  function hideSelectionMetrics() {
+    $("selectionMetricsPanel")?.classList.add("hidden");
+    $("footerSelectionBadge")?.classList.add("hidden");
+  }
+
+  function updateSelectionMetrics() {
+    const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      hideSelectionMetrics();
+      return;
+    }
+    let targetRoot = $("manuscriptEditor");
+    if (BW.state.activeChapterContinuousId) {
+      const matched = editorState.continuousEditors.find(
+        (item) => item.editorEl && item.editorEl.contains(sel.anchorNode) && item.editorEl.contains(sel.focusNode)
+      );
+      targetRoot = matched ? matched.editorEl : null;
+    }
+    if (!targetRoot || !targetRoot.contains(sel.anchorNode) || !targetRoot.contains(sel.focusNode)) {
+      hideSelectionMetrics();
+      return;
+    }
+    const { start, end } = selectionOffsets(targetRoot);
+    if (end <= start) {
+      hideSelectionMetrics();
+      return;
+    }
+    const fullText = editorPlainText(targetRoot);
+    const selectedText = fullText.slice(start, end);
+    if (!selectedText) {
+      hideSelectionMetrics();
+      return;
+    }
+    const m = countMetrics(selectedText);
+    const totalWith = countMetrics(fullText).with_spaces;
+    const pct = totalWith > 0 ? ((m.with_spaces / totalWith) * 100).toFixed(1) : "0.0";
+
+    if ($("statSelWithSpace")) $("statSelWithSpace").textContent = `${formatNumber(m.with_spaces)}자`;
+    if ($("statSelNoSpace")) $("statSelNoSpace").textContent = `${formatNumber(m.without_spaces)}자`;
+    if ($("statSelLines")) $("statSelLines").textContent = `${formatNumber(m.lines)}줄`;
+    if ($("selectionPercentBadge")) $("selectionPercentBadge").textContent = `${pct}%`;
+    $("selectionMetricsPanel")?.classList.remove("hidden");
+
+    const badge = $("footerSelectionBadge");
+    if (badge) {
+      badge.textContent = `선택 ${formatNumber(m.with_spaces)}자 · 공백 제외 ${formatNumber(m.without_spaces)}자`;
+      badge.classList.remove("hidden");
+    }
+  }
+
+  function toggleManuscriptLock() {
+    editorState.manuscriptLocked = !editorState.manuscriptLocked;
+    syncManuscriptLockDom();
+    const btn = $("lockModeBtn");
+    if (btn) {
+      btn.textContent = editorState.manuscriptLocked ? "🔒" : "🔓";
+      btn.classList.toggle("locked-active", editorState.manuscriptLocked);
+    }
+    showToast(editorState.manuscriptLocked ? "원고가 잠겼습니다 (Alt+L)" : "원고 잠금이 해제되었습니다");
+  }
+
+  async function copyTextToClipboard(text) {
+    const val = String(text ?? "");
+    if (!val) return false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(val);
+        return true;
+      }
+    } catch (_err) {
+      // Fallback to execCommand below
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      ta.style.top = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const copied = typeof document.execCommand === "function" ? document.execCommand("copy") : false;
+      ta.remove();
+      return Boolean(copied);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function openEditorContextMenu(e) {
+    e.preventDefault();
+    const menu = $("editorContextMenu");
+    if (!menu) return;
+    menu.classList.remove("hidden");
+    menu.style.left = `${Math.min(e.clientX, window.innerWidth - 220)}px`;
+    menu.style.top = `${Math.min(e.clientY, window.innerHeight - 170)}px`;
+  }
+
+  async function moveSelectionToDrawer() {
+    if (!editorState.sceneId || editorState.manuscriptLocked) return;
+    const editor = $("manuscriptEditor");
+    const content = editorPlainText();
+    let { start, end } = selectionOffsets();
+    if (start === end) {
+      // Grab entire line at caret
+      const lineStart = content.lastIndexOf("\n", Math.max(0, start - 1)) + 1;
+      const nextNl = content.indexOf("\n", start);
+      const lineEnd = nextNl === -1 ? content.length : nextNl;
+      start = lineStart;
+      end = lineEnd;
+    }
+    const selected = content.slice(start, end).trim();
+    if (!selected) return showToast("서랍에 보관할 문단을 선택하세요.");
+
+    const crumb = `${$("crumbPath")?.textContent || ""} ${$("crumbTitle")?.textContent || ""}`.trim();
+    await BW.inspector.addToDrawer(selected, editorState.sceneId, crumb);
+
+    let cutEnd = end;
+    if (content[cutEnd] === "\n") cutEnd += 1;
+    const next = content.slice(0, start) + content.slice(cutEnd);
+    commitEditorEdit(next, start, start, normalizedLineIndents(next, editorState.lineIndents), true);
+    if (editor) editor.focus();
+    showToast("문단을 서랍에 보관하고 본문에서 비웠습니다.", "success");
+  }
+
+  // ---------------- Search & Replace (Single Scene + Book-Wide) ----------------
+  function runSingleSearch(jumpIdx = null) {
+    const query = $("searchQueryInput")?.value || "";
+    const enableJosa = Boolean($("searchJosaChk")?.checked);
+    const caseSensitive = Boolean($("searchCaseChk")?.checked);
+    const content = editorPlainText();
+    const matches = [];
+    if (query) {
+      const re = BW.josa.buildKoreanSearchRegex(query, enableJosa, caseSensitive);
+      let m;
+      while (re && (m = re.exec(content)) !== null) {
+        matches.push({ start: m.index, end: m.index + m[0].length, matched: m[0], josa: m[1] || "" });
+        if (m[0].length === 0) re.lastIndex += 1;
+      }
+    }
+    editorState.searchMatches = matches;
+    if (!matches.length) {
+      editorState.searchIdx = -1;
+      $("searchCountText").textContent = "0 / 0";
+      const sel = selectionOffsets();
+      renderSingleEditor(content, editorState.lineIndents, sel.start, sel.end, { restoreSelection: false });
+      return;
+    }
+    if (jumpIdx !== null) {
+      editorState.searchIdx = (jumpIdx + matches.length) % matches.length;
+    } else if (editorState.searchIdx < 0 || editorState.searchIdx >= matches.length) {
+      editorState.searchIdx = 0;
+    }
+    $("searchCountText").textContent = `${editorState.searchIdx + 1} / ${matches.length}`;
+    const hit = matches[editorState.searchIdx];
+    renderSingleEditor(content, editorState.lineIndents, hit.start, hit.end, { revealCaret: true });
+  }
+
+  function openSearchBar(focusReplace = false) {
+    if (BW.state.activeChapterContinuousId) {
+      showToast("장 이어 보기에서는 책 전체 찾기·바꾸기를 사용합니다.");
+      return openBookReplaceModal();
+    }
+    $("searchBar")?.classList.remove("hidden");
+    $("findBtn")?.classList.add("active");
+    const target = focusReplace ? $("replaceQueryInput") : $("searchQueryInput");
+    target?.focus();
+    runSingleSearch();
+  }
+
+  function closeSearchBar() {
+    $("searchBar")?.classList.add("hidden");
+    $("findBtn")?.classList.remove("active");
+    editorState.searchMatches = [];
+    editorState.searchIdx = -1;
+    const sel = selectionOffsets();
+    renderSingleEditor(editorPlainText(), editorState.lineIndents, sel.start, sel.end);
+  }
+
+  function replaceCurrentSingle() {
+    if (editorState.manuscriptLocked) return showToast("원고가 잠겨 있습니다.", "error");
+    if (!editorState.searchMatches.length || editorState.searchIdx < 0) return;
+    const hit = editorState.searchMatches[editorState.searchIdx];
+    const replacement = $("replaceQueryInput")?.value ?? "";
+    const enableJosa = Boolean($("searchJosaChk")?.checked);
+    const content = editorPlainText();
+    const adjJosa = enableJosa && hit.josa ? BW.josa.adjustKoreanJosa(replacement, hit.josa) : hit.josa;
+    const finalText = replacement + (adjJosa || "");
+    const next = content.slice(0, hit.start) + finalText + content.slice(hit.end);
+    commitEditorEdit(next, hit.start + finalText.length, hit.start + finalText.length, editorState.lineIndents, true);
+    runSingleSearch(editorState.searchIdx);
+  }
+
+  async function replaceAllInSceneBackend() {
+    if (editorState.manuscriptLocked) return showToast("원고가 잠겨 있습니다.", "error");
+    const query = $("searchQueryInput")?.value || "";
+    const replacement = $("replaceQueryInput")?.value ?? "";
+    if (!query) return showToast("찾을 단어를 입력하세요.", "error");
+    await flushCurrent();
+    const res = await BW.api.callApi(
+      "replace_in_scene",
+      editorState.sceneId,
+      query,
+      replacement,
+      Boolean($("searchJosaChk")?.checked),
+      Boolean($("searchCaseChk")?.checked),
+      false
+    );
+    if (!res.ok) return showToast(res.error, "error");
+    await openScene(editorState.sceneId);
+    showToast(`현재 씬에서 ${res.count}건 치환 (조사 자동 보정 ${res.adjusted_count}건)`, "success");
+  }
+
+  async function openBookReplaceModal(prefillQuery = "", prefillReplace = "") {
+    $("bookSearchInput").value = prefillQuery || $("searchQueryInput")?.value || "";
+    $("bookReplaceInput").value = prefillReplace || $("replaceQueryInput")?.value || "";
+    $("bookReplacePreviewList").innerHTML = '<div style="font-size:13px; color:var(--muted);">미리보기 버튼을 눌러 책 전체에서 검색하세요.</div>';
+    $("bookReplaceModal")?.classList.remove("hidden");
+  }
+
+  function clearScene(message = "열린 씬이 없습니다.") {
+    exitChapterContinuousUI();
+    closeSearchBar();
+    editorState.sceneId = null;
+    editorState.serverRevision = 0;
+    editorState.diskRevision = 0;
+    editorState.lastQueuedContent = "";
+    editorState.lineIndents = [0];
+    editorState.queue = [];
+    editorState.indentDirty = false;
+    clearTimeout(editorState.indentSaveTimer);
+    editorState.indentSaveTimer = null;
+    editorState.undoStack = [];
+    editorState.redoStack = [];
+    editorState.activeMacro = null;
+    editorState.searchMatches = [];
+    editorState.searchIdx = -1;
+    BW.state.activeSceneId = null;
+
+    $("crumbPath").textContent = "목차";
+    const titleEl = $("crumbTitle");
+    titleEl.textContent = "씬을 선택하세요";
+    titleEl.title = "클릭하여 씬 이름 변경";
+
+    renderSingleEditor("", [0], 0, 0, { restoreSelection: false, keepScroll: false });
+    syncManuscriptLockDom();
+    hideSelectionMetrics();
+    setSaveStatus("saved", message);
+    updateFooterAndInspector("");
+  }
+
+  // ---------------- Open Single Scene ----------------
+  async function openScene(sceneId) {
+    if (!sceneId) return;
+    if (BW.state.activeChapterContinuousId || (editorState.sceneId && editorState.sceneId !== sceneId)) {
+      await flushCurrent();
+    }
+    exitChapterContinuousUI();
+
+    const res = await BW.api.callApi("open_scene", sceneId);
+    if (!res.ok) return showToast(res.error || "씬을 열 수 없습니다.", "error");
+
+    const doc = res.document;
+    const meta = res.meta;
+    editorState.sceneId = sceneId;
+    editorState.serverRevision = doc.revision;
+    editorState.diskRevision = doc.disk_revision;
+    editorState.lastQueuedContent = doc.content;
+    editorState.lineIndents = normalizedLineIndents(doc.content, res.indents || []);
+    editorState.queue = [];
+    editorState.indentDirty = false;
+    clearTimeout(editorState.indentSaveTimer);
+    editorState.indentSaveTimer = null;
+    editorState.undoStack = [];
+    editorState.redoStack = [];
+    editorState.activeMacro = null;
+    editorState.searchMatches = [];
+    editorState.searchIdx = -1;
+    BW.state.activeSceneId = sceneId;
+    BW.state.activeChapterContinuousId = null;
+
+    const crumbPath = meta.location === "hold"
+      ? "보류함 ›"
+      : `${meta.part_title} › ${meta.chapter_title} ›`;
+    $("crumbPath").textContent = crumbPath;
+    const titleEl = $("crumbTitle");
+    titleEl.textContent = meta.scene.title;
+    titleEl.title = "클릭하여 씬 이름 변경";
+
+    renderSingleEditor(doc.content, editorState.lineIndents, 0, 0, { keepScroll: false });
+    syncManuscriptLockDom();
+    hideSelectionMetrics();
+    setSaveStatus(
+      "saved",
+      doc.recovered_from_journal ? `저널에서 복구됨 r${doc.revision}` : `SQLite 저널 · MD 저장됨 r${doc.disk_revision}`
+    );
+    updateFooterAndInspector(doc.content);
+    BW.tree.renderTree(BW.state.book);
+    BW.app?.closeMobileOverlays?.();
+    $("manuscriptEditor")?.focus();
+  }
+
+  // ---------------- Chapter Continuous View (Independent per-scene editors) ----------------
+  function exitChapterContinuousUI() {
+    BW.state.activeChapterContinuousId = null;
+    editorState.activeChapterEditor = null;
+    editorState.continuousEditors = [];
+    editorState.continuousChapterTitle = "";
+    $("chapterContinuousSheet")?.classList.add("hidden");
+    $("singleSceneSheet")?.classList.remove("hidden");
+    const titleEl = $("crumbTitle");
+    if (titleEl) titleEl.title = "클릭하여 씬 이름 변경";
+  }
+
+  async function openChapterContinuous(chapterId) {
+    await flushCurrent();
+    const res = await BW.api.callApi("open_chapter_scenes", chapterId);
+    if (!res.ok) return showToast(res.error || "장 이어 보기 실패", "error");
+
+    BW.state.activeChapterContinuousId = chapterId;
+    editorState.activeChapterEditor = null;
+    editorState.continuousEditors = [];
+    editorState.continuousChapterTitle = res.chapter_title;
+
+    $("singleSceneSheet")?.classList.add("hidden");
+    $("chapterContinuousSheet")?.classList.remove("hidden");
+    $("chapterContTitle").textContent = `${res.part_title} › ${res.chapter_title} (${res.scenes.length}개 씬)`;
+    $("crumbPath").textContent = `${res.part_title} ›`;
+    const titleEl = $("crumbTitle");
+    titleEl.textContent = `${res.chapter_title} (이어 보기)`;
+    titleEl.title = "클릭하여 장 이름 변경";
+
+    const list = $("chapterContList");
+    list.innerHTML = "";
+    if (!res.scenes.length) {
+      list.innerHTML = '<div class="panel-card">이 장에 씬이 없습니다.</div>';
+      BW.tree.renderTree(BW.state.book);
+      return;
+    }
+
+    for (const item of res.scenes) {
+      const sc = item.scene;
+      const doc = item.document;
+      const block = document.createElement("div");
+      block.className = "chapter-scene-block";
+
+      const divider = document.createElement("div");
+      divider.className = "chapter-scene-divider";
+      divider.innerHTML = `
+        <span>── <strong>${escapeHtml(sc.title)}</strong> ──</span>
+        <button class="mini-btn" type="button">이 씬 단독 편집</button>
+      `;
+      divider.querySelector("button").addEventListener("click", () => openScene(sc.id));
+
+      const ed = document.createElement("div");
+      ed.className = "chapter-scene-editor";
+      ed.contentEditable = editorState.manuscriptLocked ? "false" : "true";
+      ed.spellcheck = false;
+
+      const localState = {
+        sceneId: sc.id,
+        editorEl: ed,
+        serverRevision: doc.revision,
+        diskRevision: doc.disk_revision,
+        lastQueuedContent: doc.content,
+        lineIndents: normalizedLineIndents(doc.content, item.indents || []),
+        queue: [],
+        processing: false,
+        indentSaveTimer: null,
+        indentDirty: false,
+        isComposing: false,
+        drainLocal: null,
+        waitLocal: null,
+        flushIndentNow: null,
+      };
+      renderLinesInto(ed, doc.content, localState.lineIndents, 0, 0, { restoreSelection: false });
+
+      const scheduleIndentSave = () => {
+        localState.indentDirty = true;
+        clearTimeout(localState.indentSaveTimer);
+        const trimmed = trimmedLineIndents(localState.lineIndents);
+        localState.indentSaveTimer = setTimeout(async () => {
+          localState.indentSaveTimer = null;
+          const r = await BW.api.callApi("set_line_indents", localState.sceneId, trimmed);
+          if (r && r.ok && !localState.indentSaveTimer) {
+            localState.indentDirty = false;
+          }
+        }, 350);
+      };
+
+      const flushIndentNow = async () => {
+        if (!localState.indentDirty && !localState.indentSaveTimer) return;
+        if (localState.indentSaveTimer) {
+          clearTimeout(localState.indentSaveTimer);
+          localState.indentSaveTimer = null;
+        }
+        const r = await BW.api.callApi("set_line_indents", localState.sceneId, trimmedLineIndents(localState.lineIndents));
+        if (r && r.ok) localState.indentDirty = false;
+      };
+
+      const drainLocal = async () => {
+        if (localState.processing) return;
+        localState.processing = true;
+        try {
+          while (localState.queue.length) {
+            const op = localState.queue[0];
+            const r = await BW.api.callApi(
+              "apply_operation",
+              localState.sceneId,
+              localState.serverRevision,
+              op.start_offset,
+              op.delete_count,
+              op.insert_text
+            );
+            if (!r.ok) {
+              setSaveStatus("error", `이어 보기 저장 오류: ${r.error}`);
+              showToast(`이어 보기 저장 실패: ${r.error}`, "error");
+              break;
+            }
+            if (r.conflict) {
+              localState.queue = [];
+              showToast("이어 보기 리비전 충돌이 감지되어 장을 다시 불러옵니다.", "error");
+              await openChapterContinuous(chapterId);
+              return;
+            }
+            localState.serverRevision = r.state.revision;
+            localState.diskRevision = r.state.disk_revision;
+            localState.queue.shift();
+            BW.tree.updateSceneMetricsInBook(localState.sceneId, r.state.metrics, r.state.revision, r.state.dirty);
+            BW.inspector?.updateStats(r.state.metrics, r.state.revision);
+            setSaveStatus("saved", `이어 보기 저장됨 (${sc.title} r${r.state.revision})`);
+          }
+        } finally {
+          localState.processing = false;
+        }
+      };
+
+      const waitLocal = async (timeoutMs = 8000) => {
+        const start = Date.now();
+        drainLocal();
+        while ((localState.processing || localState.queue.length) && Date.now() - start < timeoutMs) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        return !localState.processing && !localState.queue.length;
+      };
+
+      localState.drainLocal = drainLocal;
+      localState.waitLocal = waitLocal;
+      localState.flushIndentNow = flushIndentNow;
+      editorState.continuousEditors.push(localState);
+
+      const enqueueLocal = (nextText) => {
+        if (nextText === localState.lastQueuedContent) return;
+        const op = diffStrings(localState.lastQueuedContent, nextText);
+        localState.lastQueuedContent = nextText;
+        localState.queue.push(op);
+        setSaveStatus("saving", "이어 보기 기록 중…");
+        drainLocal();
+      };
+
+      ed.addEventListener("focus", () => {
+        editorState.activeChapterEditor = localState;
+      });
+      ed.addEventListener("compositionstart", () => {
+        if (editorState.manuscriptLocked) { localState.isComposing = false; return; }
+        localState.isComposing = true;
+      });
+      ed.addEventListener("compositionend", () => {
+        localState.isComposing = false;
+        if (editorState.manuscriptLocked) {
+          renderLinesInto(ed, localState.lastQueuedContent, localState.lineIndents, 0, 0, { restoreSelection: false });
+          return;
+        }
+        const sel = selectionOffsets(ed);
+        const model = readEditorModel(ed);
+        const text = model.lines.join("\n");
+        localState.lineIndents = normalizedLineIndents(text, model.indents);
+        renderLinesInto(ed, text, localState.lineIndents, sel.start, sel.end, { revealCaret: true });
+        enqueueLocal(text);
+        scheduleIndentSave();
+      });
+      ed.addEventListener("contextmenu", (e) => {
+        editorState.activeChapterEditor = localState;
+        openEditorContextMenu(e);
+      });
+      ed.addEventListener("beforeinput", (e) => {
+        if (editorState.manuscriptLocked) {
+          e.preventDefault();
+          showToast("원고가 잠겨 있습니다 (Alt+L)", "error");
+        }
+      });
+      ed.addEventListener("keydown", (e) => {
+        if (editorState.manuscriptLocked) {
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || ["Backspace", "Delete", "Enter", "Tab"].includes(e.key))) {
+            e.preventDefault();
+            showToast("원고가 잠겨 있습니다 (Alt+L)", "error");
+          }
+          return;
+        }
+        if (e.key === "Tab") {
+          e.preventDefault();
+          if (e.isComposing || localState.isComposing) return;
+          const val = editorPlainText(ed);
+          const { start, end } = selectionOffsets(ed);
+          const startLine = val.slice(0, start).split("\n").length - 1;
+          let endLine = val.slice(0, end).split("\n").length - 1;
+          if (end > start && val[end - 1] === "\n") endLine = Math.max(startLine, endLine - 1);
+          const levels = normalizedLineIndents(val, localState.lineIndents);
+          const changed = levels.slice(startLine, endLine + 1).some((lv) => (e.shiftKey ? lv > 0 : lv < 8));
+          if (!changed) return;
+          for (let i = startLine; i <= endLine; i += 1) {
+            levels[i] = Math.max(0, Math.min(8, levels[i] + (e.shiftKey ? -1 : 1)));
+          }
+          localState.lineIndents = renderLinesInto(ed, val, levels, start, end);
+          scheduleIndentSave();
+          return;
+        }
+        if (e.isComposing || localState.isComposing) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const val = editorPlainText(ed);
+          const { start, end } = selectionOffsets(ed);
+          const startLine = val.slice(0, start).split("\n").length - 1;
+          const endLine = val.slice(0, end).split("\n").length - 1;
+          const levels = normalizedLineIndents(val, localState.lineIndents);
+          const nextLevel = BW.state.editorPrefs?.effective?.indent_on_enter ? (levels[startLine] || 0) : 0;
+          levels.splice(startLine + 1, Math.max(0, endLine - startLine), nextLevel);
+          const next = val.slice(0, start) + "\n" + val.slice(end);
+          localState.lineIndents = renderLinesInto(ed, next, levels, start + 1, start + 1, { revealCaret: true });
+          enqueueLocal(next);
+          scheduleIndentSave();
+        }
+      });
+      ed.addEventListener("input", () => {
+        if (editorState.manuscriptLocked) {
+          renderLinesInto(ed, localState.lastQueuedContent, localState.lineIndents, 0, 0, { restoreSelection: false });
+          return;
+        }
+        if (localState.isComposing) {
+          requestAnimationFrame(() => ensureCaretVisible(ed));
+          return;
+        }
+        const sel = selectionOffsets(ed);
+        const model = readEditorModel(ed);
+        const text = model.lines.join("\n");
+        localState.lineIndents = normalizedLineIndents(text, model.indents);
+        renderLinesInto(ed, text, localState.lineIndents, sel.start, sel.end, { revealCaret: true });
+        enqueueLocal(text);
+        scheduleIndentSave();
+      });
+      ed.addEventListener("contextmenu", (e) => {
+        editorState.activeChapterEditor = localState;
+        openEditorContextMenu(e);
+      });
+
+      block.append(divider, ed);
+      list.append(block);
+    }
+    BW.tree.renderTree(BW.state.book);
+  }
+
+  // ---------------- Bind Single-Scene Editor & Search Events ----------------
+  function bindEditorEvents() {
+    const editor = $("manuscriptEditor");
+    if (!editor) return;
+
+    editor.addEventListener("compositionstart", () => {
+      if (editorState.manuscriptLocked) {
+        editorState.isComposing = false;
+        return;
+      }
+      editorState.isComposing = true;
+    });
+
+    editor.addEventListener("compositionend", () => {
+      editorState.isComposing = false;
+      if (editorState.manuscriptLocked) {
+        renderSingleEditor(editorState.lastQueuedContent, editorState.lineIndents, 0, 0, { restoreSelection: false });
+        return;
+      }
+      const sel = selectionOffsets();
+      const model = readEditorModel();
+      const content = model.lines.join("\n");
+      editorState.lineIndents = normalizedLineIndents(content, model.indents);
+      renderSingleEditor(content, editorState.lineIndents, sel.start, sel.end, { revealCaret: true });
+      enqueueContentChange(content);
+      BW.macros.handleInstantTextTransform(selectionOffsets(), content, macroContext());
+    });
+
+    editor.addEventListener("beforeinput", (e) => {
+      if (editorState.manuscriptLocked) {
+        e.preventDefault();
+        showToast("원고가 잠겨 있습니다. (Alt+L로 해제)", "error");
+        return;
+      }
+      if (editorState.isComposing || String(e.inputType || "").toLowerCase().includes("composition")) return;
+      pushUndoSnapshot();
+    });
+
+    editor.addEventListener("keydown", (e) => {
+      // Undo / Redo
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key.toLowerCase();
+        if ((k === "z" && !e.shiftKey) || (k === "z" && e.shiftKey) || k === "y") {
+          const isRedo = (k === "z" && e.shiftKey) || k === "y";
+          const stack = isRedo ? editorState.redoStack : editorState.undoStack;
+          if (stack.length) {
+            e.preventDefault();
+            const cur = currentSnapshot();
+            const snap = stack.pop();
+            (isRedo ? editorState.undoStack : editorState.redoStack).push(cur);
+            applySnapshot(snap);
+            return;
+          }
+        }
+      }
+
+      if (editorState.manuscriptLocked) {
+        if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || ["Backspace", "Delete", "Enter", "Tab"].includes(e.key))) {
+          e.preventDefault();
+          showToast("원고가 잠겨 있습니다 (Alt+L)", "error");
+        }
+        return;
+      }
+
+      if (e.key === "Tab" && editorState.sceneId) {
+        e.preventDefault();
+        if (e.isComposing || editorState.isComposing) return;
+        const val = editorPlainText();
+        const { start, end } = selectionOffsets();
+        const startLine = val.slice(0, start).split("\n").length - 1;
+        let endLine = val.slice(0, end).split("\n").length - 1;
+        if (end > start && val[end - 1] === "\n") endLine = Math.max(startLine, endLine - 1);
+        const levels = normalizedLineIndents(val, editorState.lineIndents);
+        const changed = levels.slice(startLine, endLine + 1).some((lv) => (e.shiftKey ? lv > 0 : lv < 8));
+        if (!changed) return;
+        pushUndoSnapshot();
+        for (let i = startLine; i <= endLine; i += 1) {
+          levels[i] = Math.max(0, Math.min(8, levels[i] + (e.shiftKey ? -1 : 1)));
+        }
+        renderSingleEditor(val, levels, start, end);
+        scheduleLineIndentSave();
+        return;
+      }
+
+      if (e.isComposing || editorState.isComposing) return;
+
+      const ctx = macroContext();
+      if (BW.macros.handleStatefulMacroEnd(e, ctx)) return;
+      if (BW.macros.activateStatefulMacro(e, ctx)) return;
+      if (BW.macros.handleTextTransformBoundary(e, ctx)) return;
+
+      // Enter key inheriting line indent
+      if (e.key === "Enter" && editorState.sceneId) {
+        e.preventDefault();
+        const val = editorPlainText();
+        const { start, end } = selectionOffsets();
+        const startLine = val.slice(0, start).split("\n").length - 1;
+        const endLine = val.slice(0, end).split("\n").length - 1;
+        const levels = normalizedLineIndents(val, editorState.lineIndents);
+        const nextLevel = BW.state.editorPrefs?.effective?.indent_on_enter ? (levels[startLine] || 0) : 0;
+        levels.splice(startLine + 1, Math.max(0, endLine - startLine), nextLevel);
+        const next = val.slice(0, start) + "\n" + val.slice(end);
+        commitEditorEdit(next, start + 1, start + 1, levels, true, { revealCaret: true });
+      }
+    });
+
+    editor.addEventListener("input", () => {
+      if (editorState.manuscriptLocked) {
+        renderSingleEditor(editorState.lastQueuedContent, editorState.lineIndents, 0, 0, { restoreSelection: false });
+        return;
+      }
+      const sel = selectionOffsets();
+      const model = readEditorModel();
+      const content = model.lines.join("\n");
+      editorState.lineIndents = normalizedLineIndents(content, model.indents);
+
+      if (!editorState.isComposing) {
+        renderSingleEditor(content, editorState.lineIndents, sel.start, sel.end, { revealCaret: true });
+      } else {
+        requestAnimationFrame(() => ensureCaretVisible(editor));
+      }
+      enqueueContentChange(content);
+      scheduleLineIndentSave();
+      if (!editorState.isComposing) {
+        BW.macros.handleInstantTextTransform(selectionOffsets(), content, macroContext());
+      }
+    });
+
+    editor.addEventListener("paste", (e) => {
+      if (editorState.manuscriptLocked) {
+        e.preventDefault();
+        return showToast("원고가 잠겨 있습니다 (Alt+L)", "error");
+      }
+      const text = String(e.clipboardData?.getData("text/plain") || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      if (!text) return;
+      e.preventDefault();
+      const val = editorPlainText();
+      const { start, end } = selectionOffsets();
+      const levels = normalizedLineIndents(val, editorState.lineIndents);
+      const startLine = val.slice(0, start).split("\n").length - 1;
+      const endLine = val.slice(0, end).split("\n").length - 1;
+      const addedLines = text.split("\n").length - 1;
+      const inherit = BW.state.editorPrefs?.effective?.indent_on_enter ? (levels[startLine] || 0) : 0;
+      levels.splice(startLine + 1, Math.max(0, endLine - startLine), ...Array.from({ length: addedLines }, () => inherit));
+      const next = val.slice(0, start) + text + val.slice(end);
+      commitEditorEdit(next, start + text.length, start + text.length, levels, true, { revealCaret: true });
+    });
+
+    editor.addEventListener("copy", (e) => {
+      const { start, end } = selectionOffsets();
+      if (start === end || !e.clipboardData) return;
+      e.preventDefault();
+      e.clipboardData.setData("text/plain", editorPlainText().slice(start, end));
+    });
+
+    editor.addEventListener("cut", (e) => {
+      if (editorState.manuscriptLocked) {
+        e.preventDefault();
+        return showToast("원고가 잠겨 있습니다 (Alt+L)", "error");
+      }
+      const { start, end } = selectionOffsets();
+      if (start === end || !e.clipboardData) return;
+      e.preventDefault();
+      const val = editorPlainText();
+      const selected = val.slice(start, end);
+      e.clipboardData.setData("text/plain", selected);
+      const levels = normalizedLineIndents(val, editorState.lineIndents);
+      const startLine = val.slice(0, start).split("\n").length - 1;
+      const endLine = val.slice(0, end).split("\n").length - 1;
+      levels.splice(startLine + 1, Math.max(0, endLine - startLine));
+      const next = val.slice(0, start) + val.slice(end);
+      commitEditorEdit(next, start, start, levels, true);
+    });
+
+    // Context menu inside editor
+    editor.addEventListener("contextmenu", openEditorContextMenu);
+
+    $("lockModeBtn")?.addEventListener("click", toggleManuscriptLock);
+
+    // Search bar buttons
+    $("findBtn")?.addEventListener("click", () => {
+      const bar = $("searchBar");
+      if (bar && !bar.classList.contains("hidden") && !BW.state.activeChapterContinuousId) {
+        closeSearchBar();
+        $("manuscriptEditor")?.focus();
+      } else {
+        openSearchBar(false);
+      }
+    });
+    document.addEventListener("selectionchange", updateSelectionMetrics);
+    $("searchCloseBtn")?.addEventListener("click", closeSearchBar);
+    $("searchQueryInput")?.addEventListener("input", () => runSingleSearch(0));
+    $("searchQueryInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        runSingleSearch(editorState.searchIdx + (e.shiftKey ? -1 : 1));
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeSearchBar();
+        $("manuscriptEditor")?.focus();
+      }
+    });
+    $("replaceQueryInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        replaceCurrentSingle();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeSearchBar();
+        $("manuscriptEditor")?.focus();
+      }
+    });
+    $("searchJosaChk")?.addEventListener("change", () => runSingleSearch(0));
+    $("searchCaseChk")?.addEventListener("change", () => runSingleSearch(0));
+    $("searchPrevBtn")?.addEventListener("click", () => runSingleSearch(editorState.searchIdx - 1));
+    $("searchNextBtn")?.addEventListener("click", () => runSingleSearch(editorState.searchIdx + 1));
+    $("replaceOneBtn")?.addEventListener("click", replaceCurrentSingle);
+    $("replaceSceneBtn")?.addEventListener("click", replaceAllInSceneBackend);
+    $("openBookReplaceFromBarBtn")?.addEventListener("click", () => openBookReplaceModal());
+
+    // Book-wide Search & Replace modal
+    $("bookSearchPreviewBtn")?.addEventListener("click", async () => {
+      const q = $("bookSearchInput").value.trim();
+      if (!q) return showToast("찾을 단어를 입력하세요.", "error");
+      const res = await BW.api.callApi(
+        "search_book",
+        q,
+        $("bookOptJosaChk").checked,
+        $("bookOptCaseChk").checked,
+        false
+      );
+      if (!res.ok) return showToast(res.error, "error");
+      const box = $("bookReplacePreviewList");
+      if (!res.scenes.length) {
+        box.innerHTML = '<div style="font-size:13px; color:var(--muted);">일치하는 문구가 없습니다.</div>';
+        return;
+      }
+      box.innerHTML = res.scenes
+        .map((sc) => `
+          <div class="drawer-item book-search-jump" data-jump-scene-id="${escapeHtml(sc.scene_id)}" style="cursor:pointer;" title="클릭하여 이 씬으로 이동">
+            <div class="memo-meta"><strong>${escapeHtml(sc.chapter_title)} · ${escapeHtml(sc.scene_title)}</strong><span>${sc.matches.length}건 · 이동 ›</span></div>
+            ${sc.matches.slice(0, 5).map((m) => `<div style="font-size:12.5px; color:var(--muted);">${escapeHtml(m.preview)}</div>`).join("")}
+          </div>
+        `)
+        .join("");
+    });
+
+    $("bookReplacePreviewList")?.addEventListener("click", async (e) => {
+      const card = e.target.closest(".book-search-jump[data-jump-scene-id]");
+      if (!card) return;
+      const q = $("bookSearchInput").value.trim();
+      $("bookReplaceModal")?.classList.add("hidden");
+      await openScene(card.dataset.jumpSceneId);
+      if (q) {
+        if ($("searchQueryInput")) $("searchQueryInput").value = q;
+        openSearchBar(false);
+      }
+    });
+
+    $("bookReplaceApplyBtn")?.addEventListener("click", async () => {
+      const q = $("bookSearchInput").value.trim();
+      const rep = $("bookReplaceInput").value;
+      if (!q) return showToast("찾을 단어를 입력하세요.", "error");
+      const ok = await BW.ui.confirmDialog({
+        title: "책 전체 일괄 바꾸기",
+        message: `책 전체에서 "${q}" → "${rep}" 일괄 치환을 실행하시겠습니까?\n(모든 변경 씬에 before_replace 스냅샷이 자동 보존됩니다)`,
+        confirmText: "일괄 치환 실행",
+      });
+      if (!ok) {
+        return;
+      }
+      await flushCurrent();
+      const res = await BW.api.callApi(
+        "replace_in_book",
+        q,
+        rep,
+        $("bookOptJosaChk").checked,
+        $("bookOptCaseChk").checked,
+        false
+      );
+      if (!res.ok) return showToast(res.error, "error");
+      BW.tree.renderTree(res.book);
+      if (BW.state.activeChapterContinuousId) {
+        await openChapterContinuous(BW.state.activeChapterContinuousId);
+      } else if (editorState.sceneId) {
+        await openScene(editorState.sceneId);
+      }
+      const warnMsg = res.warnings?.length ? ` (확인 필요 어미 잔여 ${res.warnings.length}건)` : "";
+      showToast(`전체 ${res.total_count}건 치환 · 조사 보정 ${res.total_adjusted}건${warnMsg}`, "success");
+      $("bookReplaceModal")?.classList.add("hidden");
+    });
+
+    // Exit Chapter Continuous view
+    $("exitChapterContBtn")?.addEventListener("click", async () => {
+      await flushCurrent();
+      if (editorState.sceneId) {
+        await openScene(editorState.sceneId);
+      } else {
+        exitChapterContinuousUI();
+      }
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) flushPendingSyncKickoff();
+    });
+    window.addEventListener("pagehide", flushPendingSyncKickoff);
+
+    // Context menu actions
+    const getActiveRoot = () => (
+      BW.state.activeChapterContinuousId && editorState.activeChapterEditor?.editorEl
+        ? editorState.activeChapterEditor.editorEl
+        : $("manuscriptEditor")
+    );
+    $("ctxMoveToDrawerBtn")?.addEventListener("click", () => {
+      $("editorContextMenu")?.classList.add("hidden");
+      moveSelectionToDrawer();
+    });
+    $("ctxCopyBtn")?.addEventListener("click", async () => {
+      $("editorContextMenu")?.classList.add("hidden");
+      const root = getActiveRoot();
+      const { start, end } = selectionOffsets(root);
+      if (start !== end) {
+        await copyTextToClipboard(editorPlainText(root).slice(start, end));
+      }
+    });
+    $("ctxCopyAllBtn")?.addEventListener("click", async () => {
+      $("editorContextMenu")?.classList.add("hidden");
+      if (!editorState.sceneId && !BW.state.activeChapterContinuousId) {
+        return showToast("먼저 복사할 씬을 선택하세요.");
+      }
+      const root = getActiveRoot();
+      const text = editorPlainText(root);
+      if (!text) return showToast("복사할 원고가 없습니다.");
+      const ok = await copyTextToClipboard(text);
+      if (!ok) return showToast("클립보드 복사에 실패했습니다.", "error");
+      showToast(`현재 씬 전문을 복사했습니다 (${formatNumber(countMetrics(text).with_spaces)}자)`, "success");
+    });
+    $("ctxCutBtn")?.addEventListener("click", async () => {
+      $("editorContextMenu")?.classList.add("hidden");
+      const val = editorPlainText();
+      const { start, end } = selectionOffsets();
+      if (start === end || editorState.manuscriptLocked) return;
+      await copyTextToClipboard(val.slice(start, end));
+      commitEditorEdit(val.slice(0, start) + val.slice(end), start, start, editorState.lineIndents, true);
+    });
+  }
+
+  function insertTextAtCursor(text) {
+    if (!text) return;
+    if (editorState.manuscriptLocked) return showToast("원고가 잠겨 있습니다.", "error");
+    if (BW.state.activeChapterContinuousId && editorState.activeChapterEditor) {
+      const local = editorState.activeChapterEditor;
+      const el = local.editorEl;
+      const { start, end } = selectionOffsets(el);
+      const val = editorPlainText(el);
+      const next = val.slice(0, start) + text + val.slice(end);
+      renderLinesInto(el, next, local.lineIndents, start + text.length, start + text.length);
+      el.dispatchEvent(new Event("input"));
+      el.focus();
+      return;
+    }
+    if (!editorState.sceneId) return;
+    const val = editorPlainText();
+    const { start, end } = selectionOffsets();
+    const levels = normalizedLineIndents(val, editorState.lineIndents);
+    const startLine = val.slice(0, start).split("\n").length - 1;
+    const endLine = val.slice(0, end).split("\n").length - 1;
+    const addedLines = text.split("\n").length - 1;
+    const inherit = BW.state.editorPrefs?.effective?.indent_on_enter ? (levels[startLine] || 0) : 0;
+    levels.splice(startLine + 1, Math.max(0, endLine - startLine), ...Array.from({ length: addedLines }, () => inherit));
+    const next = val.slice(0, start) + text + val.slice(end);
+    commitEditorEdit(next, start + text.length, start + text.length, levels, true, { revealCaret: true });
+  }
+
+  BW.editor = {
+    openScene,
+    clearScene,
+    openChapterContinuous,
+    exitChapterContinuousUI,
+    flushCurrent,
+    isContinuousMode: () => Boolean(BW.state.activeChapterContinuousId),
+    getActiveContinuousSceneId: () => editorState.activeChapterEditor?.sceneId || null,
+    toggleManuscriptLock,
+    moveSelectionToDrawer,
+    openSearchBar,
+    closeSearchBar,
+    openBookReplaceModal,
+    insertTextAtCursor,
+    bindEditorEvents,
+    getCurrentSceneId: () => editorState.sceneId,
+    getCurrentMetrics: () => countMetrics(editorPlainText()),
+    getCurrentRevision: () => editorState.serverRevision,
+  };
+})();

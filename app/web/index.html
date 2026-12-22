@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="ko" data-theme="light" data-palette="pink">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>BookWorkshop</title>
+  <link rel="stylesheet" href="styles/themes.css">
+  <link rel="stylesheet" href="styles/layout.css">
+  <script defer src="js/bridge.js"></script>
+  <script defer src="js/macros.js"></script>
+  <script defer src="js/tree.js"></script>
+  <script defer src="js/editor.js"></script>
+  <script defer src="js/inspector.js"></script>
+  <script defer src="js/replay.js"></script>
+  <script defer src="js/publish.js"></script>
+  <script defer src="js/backup.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+<div class="app-shell">
+  <!-- 좌측 아이콘 레일 (48px) -->
+  <aside class="icon-rail" aria-label="작업실 전환">
+    <div class="brand-logo" title="BookWorkshop Lite">B</div>
+    <button class="rail-btn active" data-view="write" type="button" title="집필실 (시작 화면)">✍️</button>
+    <button class="rail-btn" data-view="publish" type="button" title="출판 · 조판">📖</button>
+    <button class="rail-btn" data-view="backup" type="button" title="백업 · 증명">☁️</button>
+    <div class="rail-spacer"></div>
+    <button class="rail-btn" id="themeToggleRailBtn" type="button" title="테마 선택">🎨</button>
+    <button class="rail-btn" id="bookSwitchRailBtn" type="button" title="새 책 / 다른 책 열기">📂</button>
+  </aside>
+
+  <!-- 화면 1: 집필실 -->
+  <div class="view-slot" id="viewWrite">
+    <div class="workspace" id="workspace">
+      <!-- 좌측 목차 트리 (245px) -->
+      <aside class="tree-sidebar" aria-label="책 목차">
+        <div class="tree-head">
+          <div class="tree-head-info">
+            <span class="kicker">MANUSCRIPT</span>
+            <strong id="bookTitleHeading">책을 여는 중...</strong>
+          </div>
+          <div class="tree-actions">
+            <button class="icon-sq accent" id="addSceneBtn" type="button" title="새 씬 추가">＋</button>
+            <button class="icon-sq" id="addChapterBtn" type="button" title="새 장 추가">📁</button>
+            <button class="icon-sq" id="addPartBtn" type="button" title="새 부 추가">📑</button>
+            <button class="icon-sq" id="openTrashBtn" type="button" title="휴지통">🗑️</button>
+          </div>
+        </div>
+
+        <div class="tree-scroll" id="treeScroll"></div>
+
+        <div class="tree-foot">
+          <span id="treeFootTotal">전체 0자</span>
+          <span id="treeFootNoSpace">공백 제외 0자</span>
+        </div>
+      </aside>
+
+      <!-- 중앙 종이 시트 에디터 -->
+      <main class="editor-pane">
+        <button class="edge-toggle left" id="toggleLeftBtn" type="button" title="목차 접기/펼치기">‹</button>
+        <button class="edge-toggle right" id="toggleRightBtn" type="button" title="정보창 접기/펼치기">›</button>
+
+        <header class="editor-header">
+          <div class="editor-crumb">
+            <span class="crumb-path" id="crumbPath">목차</span>
+            <span class="crumb-title" id="crumbTitle" title="클릭하여 씬 이름 변경">씬을 선택하세요</span>
+          </div>
+          <div class="editor-tools">
+            <button class="tool-btn" id="findBtn" type="button" title="찾기 및 바꾸기 (Ctrl+F / Ctrl+H)" aria-label="찾기 및 바꾸기">🔍</button>
+            <button class="tool-btn" id="lockModeBtn" type="button" title="원고 잠금 (Alt+L)" aria-label="원고 잠금">🔓</button>
+            <button class="tool-btn" id="replayBtn" type="button" title="되돌리기 · 타임랩스" aria-label="되돌리기 · 타임랩스">🕒</button>
+            <button class="tool-btn" id="focusModeBtn" type="button" title="집중 모드 (Ctrl+Shift+F)" aria-label="집중 모드">⛶</button>
+            <button class="tool-btn" id="moreBtn" type="button" title="더보기" aria-label="더보기">⋯</button>
+            <div class="more-menu" id="moreMenu">
+              <button id="menuPrefsBtn" type="button">글꼴 · 들여쓰기 설정</button>
+              <button id="menuMacrosBtn" type="button">문자 변환 매크로</button>
+              <button id="menuBookReplaceBtn" type="button">책 전체 찾기 · 조사 보정 바꾸기</button>
+              <button id="menuMilestoneBtn" type="button">마일스톤 스냅샷 남기기</button>
+              <button id="menuChapterViewBtn" type="button">장(Chapter) 전체 이어 보기</button>
+              <hr>
+              <button id="menuMoveHoldBtn" type="button">보류함으로 이동</button>
+              <button id="menuTrashSceneBtn" class="danger" type="button">휴지통으로 이동</button>
+            </div>
+          </div>
+        </header>
+
+        <!-- 찾기 및 바꾸기 바 -->
+        <div class="search-bar hidden" id="searchBar">
+          <div class="search-row">
+            <input class="search-input" id="searchQueryInput" type="text" placeholder="찾을 단어 (예: 유진)">
+            <button class="mini-btn" id="searchPrevBtn" type="button" title="이전 일치" aria-label="이전 일치">▲</button>
+            <button class="mini-btn" id="searchNextBtn" type="button" title="다음 일치" aria-label="다음 일치">▼</button>
+            <span class="search-count" id="searchCountText">0 / 0</span>
+            <label class="search-opt"><input id="searchJosaChk" type="checkbox" checked> 조사 자동 보정</label>
+            <label class="search-opt"><input id="searchCaseChk" type="checkbox"> 대소문자</label>
+            <button class="mini-btn" id="searchCloseBtn" type="button" style="margin-left:auto;">✕</button>
+          </div>
+          <div class="search-row">
+            <input class="search-input" id="replaceQueryInput" type="text" placeholder="바꿀 단어 (예: 하준)">
+            <button class="mini-btn" id="replaceOneBtn" type="button">현재 바꾸기</button>
+            <button class="mini-btn accent" id="replaceSceneBtn" type="button">이 씬 모두 바꾸기</button>
+            <button class="mini-btn" id="openBookReplaceFromBarBtn" type="button">책 전체 일괄 바꾸기…</button>
+          </div>
+        </div>
+
+        <!-- 에디터 본문 영역 -->
+        <div class="editor-scroll" id="editorScroll">
+          <div class="paper-sheet" id="singleSceneSheet">
+            <div class="manuscript-body" id="manuscriptEditor" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="원고 편집기"></div>
+          </div>
+
+          <div class="chapter-continuous-sheet hidden" id="chapterContinuousSheet">
+            <div class="chapter-cont-banner">
+              <div>
+                <span class="kicker">CHAPTER CONTINUOUS VIEW</span>
+                <strong id="chapterContTitle">장 전체 이어 보기</strong>
+              </div>
+              <button class="btn-secondary" id="exitChapterContBtn" type="button">단일 씬으로 돌아가기</button>
+            </div>
+            <div id="chapterContList" style="display:flex; flex-direction:column; gap:16px;"></div>
+          </div>
+        </div>
+
+        <footer class="editor-footer">
+          <div class="status-pill" id="saveStatusPill"><i></i><span id="saveStatusText">준비 중</span></div>
+          <div class="macro-hint" id="macroStatusText"></div>
+          <div class="selection-footer-badge hidden" id="footerSelectionBadge"></div>
+          <div id="footerMetricsText">현재 0자 · 공백 제외 0자 · r0</div>
+        </footer>
+      </main>
+
+      <!-- 우측 3탭 인스펙터 -->
+      <aside class="inspector" aria-label="집필 정보창">
+        <div class="insp-tabs">
+          <button class="insp-tab active" data-insp="stats" type="button">통계</button>
+          <button class="insp-tab" data-insp="memo" type="button">자유 메모</button>
+          <button class="insp-tab" data-insp="drawer" type="button">서랍</button>
+        </div>
+
+        <div class="insp-body">
+          <!-- 탭 1: 통계 -->
+          <div class="insp-panel active" id="panel-stats">
+            <div class="card selection-metrics-panel hidden" id="selectionMetricsPanel">
+              <div class="selection-metric-head">
+                <h3>선택 영역</h3>
+                <span class="selection-badge" id="selectionPercentBadge">0%</span>
+              </div>
+              <div class="metric-row"><span>공백 포함</span><strong id="statSelWithSpace">0자</strong></div>
+              <div class="metric-row"><span>공백 제외</span><strong id="statSelNoSpace">0자</strong></div>
+              <div class="metric-row"><span>줄 수</span><strong id="statSelLines">0줄</strong></div>
+            </div>
+            <div class="card">
+              <h3>현재 씬</h3>
+              <div class="metric-row"><span>공백 포함</span><strong id="statSceneWithSpace">0자</strong></div>
+              <div class="metric-row"><span>공백 제외</span><strong id="statSceneNoSpace">0자</strong></div>
+              <div class="metric-row"><span>줄 수</span><strong id="statSceneLines">0줄</strong></div>
+              <div class="metric-row"><span>문단 수</span><strong id="statSceneParagraphs">0문단</strong></div>
+              <div class="metric-row"><span>저장 리비전</span><strong id="statSceneRevision">r0</strong></div>
+            </div>
+            <div class="card">
+              <h3>전체 원고</h3>
+              <div class="metric-row"><span>누적 (공백 포함)</span><strong id="statBookWithSpace">0자</strong></div>
+              <div class="metric-row"><span>누적 (공백 제외)</span><strong id="statBookNoSpace">0자</strong></div>
+              <div id="chapterStatsList"></div>
+            </div>
+          </div>
+
+          <!-- 탭 2: 자유 메모 -->
+          <div class="insp-panel" id="panel-memo">
+            <button class="free-memo-add" id="addFreeMemoBtn" type="button">＋ 새 메모 바로 적기</button>
+            <div id="freeMemoList" style="display:flex; flex-direction:column; gap:8px;"></div>
+          </div>
+
+          <!-- 탭 3: 문단 보관 서랍 -->
+          <div class="insp-panel" id="panel-drawer">
+            <div style="font-size:12px; color:var(--muted);">본문에서 문단 선택 후 <code>Alt+X</code> 또는 우클릭으로 이곳에 보관할 수 있습니다.</div>
+            <div id="drawerList" style="display:flex; flex-direction:column; gap:8px;"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 화면 2: 출판·조판 -->
+  <div class="view-slot hidden" id="viewPublish">
+    <section class="view-panel">
+      <div class="view-container">
+        <div class="view-header">
+          <h1>📖 단행본 출판 · 조판</h1>
+          <p>목차 순서대로 장과 씬을 자동 병합하고 앞·뒷부속을 포함해 단행본으로 조판합니다.</p>
+        </div>
+
+        <div class="panel-card">
+          <h2>1. 도서 정보 및 앞·뒷부속</h2>
+          <div id="publishSummaryText" style="font-size:13.5px; color:var(--muted);"></div>
+          <div class="field-row">
+            <div class="field-group" style="flex:2;">
+              <label>책 제목</label>
+              <input class="field-input" id="pubTitleInput" type="text">
+            </div>
+            <div class="field-group" style="flex:2;">
+              <label>부제 (선택)</label>
+              <input class="field-input" id="pubSubtitleInput" type="text">
+            </div>
+            <div class="field-group" style="flex:1;">
+              <label>지은이</label>
+              <input class="field-input" id="pubAuthorInput" type="text">
+            </div>
+          </div>
+          <div class="field-group">
+            <label>표지 이미지 (선택 · 책 폴더로 자동 복사)</label>
+            <div class="field-row">
+              <input class="field-input" id="pubCoverInput" type="text" style="flex:1;" placeholder="표지 파일 경로 (예: cover.png)">
+              <button class="btn-secondary" id="pubPickCoverBtn" type="button">이미지 선택</button>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field-group" style="flex:1;">
+              <label>헌사 (선택)</label>
+              <textarea class="field-input" id="pubDedicationInput" style="height:64px; padding:8px;"></textarea>
+            </div>
+            <div class="field-group" style="flex:1;">
+              <label>서문 (선택)</label>
+              <textarea class="field-input" id="pubPrefaceInput" style="height:64px; padding:8px;"></textarea>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field-group" style="flex:1;">
+              <label>작가의 말 (선택)</label>
+              <textarea class="field-input" id="pubAfterwordInput" style="height:64px; padding:8px;"></textarea>
+            </div>
+            <div class="field-group" style="flex:1;">
+              <label>판권지 (선택)</label>
+              <textarea class="field-input" id="pubColophonInput" style="height:64px; padding:8px;"></textarea>
+            </div>
+          </div>
+          <div>
+            <button class="btn-secondary" id="pubSaveMetaBtn" type="button">도서 정보 저장</button>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h2>2. 조판 옵션 및 형식 선택</h2>
+          <div class="field-row" style="gap:14px;">
+            <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="docx" checked> DOCX (투고·인쇄용)</label>
+            <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="epub" checked> EPUB 3 (전자책)</label>
+            <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="txt"> TXT (UTF-8)</label>
+            <label class="search-opt"><input class="pub-fmt-chk" type="checkbox" value="md"> Markdown</label>
+          </div>
+          <div class="field-row">
+            <div class="field-group" style="flex:1;">
+              <label>판형 (DOCX)</label>
+              <select class="field-select" id="pubPageSizeSelect">
+                <option value="a5">국판 A5 (148×210mm)</option>
+                <option value="b5">신국판 B5 (152×225mm)</option>
+                <option value="a4">투고용 A4 (210×297mm)</option>
+                <option value="letter">Letter</option>
+              </select>
+            </div>
+            <div class="field-group" style="flex:1;">
+              <label>여백</label>
+              <select class="field-select" id="pubMarginSelect">
+                <option value="normal">보통 (25mm)</option>
+                <option value="wide">여유 (30mm)</option>
+                <option value="narrow">좁게 (18mm)</option>
+              </select>
+            </div>
+            <div class="field-group" style="flex:1;">
+              <label>장면 전환 기호</label>
+              <select class="field-select" id="pubDividerSelect">
+                <option value="asterisks">* * * (중앙 정렬)</option>
+                <option value="blank">빈 줄</option>
+                <option value="hr">구분선 (---)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field-group" style="flex:2;">
+              <label>DOCX 서체</label>
+              <input class="field-input" id="pubFontSelect" type="text" value="Malgun Gothic">
+            </div>
+            <div class="field-group" style="flex:1;">
+              <label>글자 크기 (pt)</label>
+              <input class="field-input" id="pubFontSizeInput" type="number" min="8" max="18" step="0.5" value="10.5">
+            </div>
+            <div class="field-group" style="flex:1;">
+              <label>줄 간격</label>
+              <input class="field-input" id="pubLineSpacingInput" type="number" min="1.1" max="2.4" step="0.05" value="1.55">
+            </div>
+          </div>
+          <div class="field-row" style="gap:14px; flex-wrap:wrap;">
+            <label class="search-opt"><input id="pubIndentChk" type="checkbox" checked> 첫 줄 들여쓰기</label>
+            <label class="search-opt"><input id="pubIncludeCoverChk" type="checkbox" checked> 표지·속표지</label>
+            <label class="search-opt"><input id="pubIncludeTocChk" type="checkbox" checked> 목차</label>
+            <label class="search-opt"><input id="pubIncludeFrontChk" type="checkbox" checked> 앞부속(헌사·서문)</label>
+            <label class="search-opt"><input id="pubIncludeBackChk" type="checkbox" checked> 뒷부속(작가의 말·판권지)</label>
+            <label class="search-opt"><input id="pubPageNumChk" type="checkbox" checked> 페이지 번호</label>
+            <label class="search-opt"><input id="pubCleanupChk" type="checkbox" checked> 빈 줄 정리</label>
+          </div>
+          <div>
+            <button class="btn-primary" id="runExportBtn" type="button">📖 단행본 내보내기</button>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <h2>3. 최근 출판 내역</h2>
+          <div id="exportHistoryList" class="list-scroll"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- 화면 3: 백업·증명 -->
+  <div class="view-slot hidden" id="viewBackup">
+    <section class="view-panel">
+      <div class="view-container">
+        <div class="view-header">
+          <h1>☁️ 백업 · AI 미사용 증명</h1>
+          <p>Google Drive 이원화 백업과 해시 체인 · RFC 3161 시간 도장을 한 번에 관리합니다.</p>
+        </div>
+
+        <div class="panel-card">
+          <h2>1. Google Drive 직접 로그인 &amp; 이원화 백업</h2>
+          <div id="gdriveStatusLine" style="font-size:13.5px; color:var(--muted);">상태 확인 중…</div>
+          <div class="panel-actions">
+            <button class="btn-primary" id="gdriveLoginBtn" type="button">🔑 Google로 로그인</button>
+            <button class="btn-secondary hidden" id="gdriveLogoutBtn" type="button">로그아웃</button>
+            <label class="search-opt"><input id="gdrivePublicPcChk" type="checkbox"> 공용 PC 모드 (종료 시 자동 로그아웃)</label>
+          </div>
+          <details id="gdriveClientDetails" style="margin:4px 0;">
+            <summary style="cursor:pointer; font-size:12.5px; color:var(--muted);">Google OAuth 클라이언트 설정 (최초 1회 · client_secret.json)</summary>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2);">
+              <div class="field-row" style="flex-wrap:wrap;">
+                <button class="btn-secondary" id="importGdriveClientJsonBtn" type="button">📄 client_secret.json 불러오기</button>
+                <span style="font-size:12px; color:var(--muted);">또는 아래에 직접 입력해 저장하세요.</span>
+              </div>
+              <div class="field-row" style="flex-wrap:wrap;">
+                <input class="field-input" id="gdriveClientIdInput" type="text" style="flex:1; min-width:200px;" placeholder="Google OAuth Client ID">
+                <input class="field-input" id="gdriveClientSecretInput" type="password" style="flex:1; min-width:160px;" placeholder="Client Secret (선택)">
+                <button class="btn-secondary" id="saveGdriveClientBtn" type="button">저장</button>
+              </div>
+            </div>
+          </details>
+          <div class="panel-actions">
+            <button class="btn-primary" id="runGdriveBackupBtn" type="button">☁️ 지금 Google Drive 백업</button>
+            <button class="btn-secondary hidden" id="reconnectGdriveBtn" type="button">🔑 Google Drive 재로그인</button>
+            <button class="btn-secondary" id="pullRemoteSyncBtn" type="button">⬇️ 최신 백업 이어받기</button>
+            <button class="btn-secondary" id="runRecoveryDrillBtn" type="button">🛡️ 백업 정상인지 점검</button>
+            <button class="btn-secondary" id="restoreFromGdriveBtn" type="button">♻️ 새 폴더로 복원</button>
+          </div>
+          <div id="drillResultLine" style="font-size:13px; color:var(--muted);"></div>
+          <div class="field-row" style="flex-wrap:wrap;">
+            <div class="field-group" style="flex:2; min-width:200px;">
+              <label>Google Drive 백업 폴더 이름</label>
+              <input class="field-input" id="backupRemoteInput" type="text" value="BookWorkshop_Backup">
+            </div>
+            <div class="field-group" style="flex:1; min-width:120px;">
+              <label>자동 백업 주기(분, 0=끔)</label>
+              <input class="field-input" id="backupIntervalInput" type="number" min="0" max="240" value="15">
+            </div>
+          </div>
+          <div class="field-row" style="gap:14px; flex-wrap:wrap;">
+            <label class="search-opt"><input id="backupAutoCloseChk" type="checkbox" checked> 앱 종료 시 변경분 자동 백업</label>
+            <label class="search-opt"><input id="backupLibrarySyncChk" type="checkbox"> 열람용 서재(서재) 합본 MD 동기화</label>
+            <button class="mini-btn" id="saveBackupSettingsBtn" type="button">설정 저장</button>
+          </div>
+          <div class="proof-list" id="backupHistoryList"></div>
+        </div>
+
+        <div class="panel-card">
+          <h2>2. 타자 로그 무결성 &amp; 해시 체인 검증</h2>
+          <div class="panel-actions">
+            <button class="btn-primary" id="verifyIntegrityBtn" type="button">무결성 즉시 검증</button>
+            <span id="integrityStatusBadge" style="font-size:13px; color:var(--muted);">아직 검사하지 않음</span>
+          </div>
+          <div id="integrityDetailBox" style="font-size:13px; color:var(--muted);"></div>
+        </div>
+
+        <div class="panel-card">
+          <h2>3. RFC 3161 외부 시간 도장 (.tsr)</h2>
+          <div class="panel-actions">
+            <button class="btn-primary" id="createProofBtn" type="button">오늘 날짜 시간 도장 받기</button>
+            <label class="search-opt"><input id="tsaEnabledToggle" type="checkbox" checked> 기본 자동 시간 도장 사용</label>
+          </div>
+          <div class="proof-list" id="proofList"></div>
+        </div>
+
+        <div class="panel-card">
+          <h2>4. 전체 책 AI 미사용 증명 묶음 내보내기 (HTML + .tsr)</h2>
+          <div class="panel-actions">
+            <button class="btn-primary" id="exportBookProofBtn" type="button">📦 증명 리포트 + .tsr 묶음(ZIP) 내보내기</button>
+          </div>
+          <div id="exportProofResult" style="font-size:13px; color:var(--muted);"></div>
+        </div>
+
+        <div class="panel-card">
+          <h2>5. 앱 버전 &amp; GitHub Releases 자동 업데이트</h2>
+          <div style="font-size:13px; color:var(--muted); display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span>현재 버전: <strong id="appVersionBadge">v1.0.0</strong></span>
+            <span id="appModeBadge" style="font-size:12px; color:var(--accent); font-weight:700;"></span>
+          </div>
+          <div class="field-row" style="flex-wrap:wrap;">
+            <div class="field-group" style="flex:2; min-width:220px;">
+              <label>GitHub 저장소 (예: 내아이디/BookWorkshop · 비워 두면 확인 안 함)</label>
+              <input class="field-input" id="githubRepoInput" type="text" placeholder="owner/repo 또는 GitHub 저장소 URL">
+            </div>
+            <label class="search-opt" style="margin-top:18px;"><input id="autoUpdateCheckChk" type="checkbox" checked> 실행 시 새 버전 자동 확인</label>
+          </div>
+          <div class="panel-actions">
+            <button class="btn-secondary" id="saveUpdateSettingsBtn" type="button">업데이트 설정 저장</button>
+            <button class="btn-secondary" id="checkUpdateBtn" type="button">🔄 지금 업데이트 확인</button>
+            <button class="btn-primary hidden" id="installUpdateBtn" type="button">⬆️ 새 버전 내려받아 재실행</button>
+          </div>
+          <div id="updateStatusLine" style="font-size:13px; color:var(--muted);"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- 테마 팝오버 -->
+<div class="theme-popover hidden" id="themePopover">
+  <div style="display:flex; justify-content:space-between; align-items:center;">
+    <strong style="font-size:13.5px;">🎨 테마 · 팔레트</strong>
+    <button class="mini-btn" id="themeModeSwitchBtn" type="button">🌙 다크 전환</button>
+  </div>
+  <div class="theme-grid" id="themePaletteGrid">
+    <button class="palette-btn" data-palette="pink" type="button"><i class="swatch" style="background:#e99cb2;"></i>블러썸 핑크</button>
+    <button class="palette-btn" data-palette="peach" type="button"><i class="swatch" style="background:#eca59b;"></i>피치 핑크</button>
+    <button class="palette-btn" data-palette="lavender" type="button"><i class="swatch" style="background:#b69df2;"></i>라벤더 미스트</button>
+    <button class="palette-btn" data-palette="sky" type="button"><i class="swatch" style="background:#85bff0;"></i>파우더 스카이</button>
+    <button class="palette-btn" data-palette="butter" type="button"><i class="swatch" style="background:#e6c670;"></i>버터 밀크</button>
+    <button class="palette-btn" data-palette="forest" type="button"><i class="swatch" style="background:#7ec49b;"></i>포레스트 세이지</button>
+    <button class="palette-btn" data-palette="sepia" type="button"><i class="swatch" style="background:#d98a5c;"></i>에스프레소 세피아</button>
+    <button class="palette-btn" data-palette="gold" type="button"><i class="swatch" style="background:#d6a85f;"></i>클래식 골드</button>
+    <button class="palette-btn" data-palette="nordic" type="button"><i class="swatch" style="background:#7aa2f7;"></i>노르딕 잉크</button>
+    <button class="palette-btn" data-palette="mono" type="button"><i class="swatch" style="background:#e06c53;"></i>모노·주홍</button>
+  </div>
+</div>
+
+<!-- 우클릭 컨텍스트 메뉴 -->
+<div class="context-menu hidden" id="editorContextMenu">
+  <button id="ctxMoveToDrawerBtn" type="button">📥 서랍에 보관하고 지우기 (Alt+X)</button>
+  <button id="ctxCopyBtn" type="button">복사</button>
+  <button id="ctxCopyAllBtn" type="button">📋 현재 씬 전문 복사</button>
+  <button id="ctxCutBtn" type="button">잘라내기</button>
+</div>
+
+<!-- 모달 1: 새 책 만들기 / 다른 책 열기 -->
+<div class="modal-backdrop hidden" id="bookModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>📂 책 공방 열기 · 새 책 만들기</h2>
+      <button class="modal-close" data-close-modal="bookModal" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="card">
+        <h3>새 책 공방 만들기</h3>
+        <div style="display:flex; flex-direction:column; gap:9px;">
+          <div class="field-group">
+            <label>책 제목</label>
+            <input class="field-input" id="newBookTitleInput" type="text" placeholder="예: 첫 번째 단행본">
+          </div>
+          <div class="field-group">
+            <label>지은이 (선택)</label>
+            <input class="field-input" id="newBookAuthorInput" type="text" placeholder="필명 또는 이름">
+          </div>
+          <div class="field-group">
+            <label>저장 폴더 (선택 · 비워 두면 books\책제목에 자동 생성)</label>
+            <div class="field-row">
+              <input class="field-input" id="newBookFolderInput" type="text" style="flex:1;" placeholder="비워 두면 자동으로 생성됩니다">
+              <button class="btn-secondary" id="pickNewBookFolderBtn" type="button">폴더 선택</button>
+            </div>
+          </div>
+          <div>
+            <button class="btn-primary" id="createBookConfirmBtn" type="button">새 책 만들기</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>기존 책 공방 열기</h3>
+        <div class="field-row">
+          <input class="field-input" id="openBookFolderInput" type="text" style="flex:1;" placeholder="book.json이 들어 있는 폴더 경로">
+          <button class="btn-secondary" id="pickOpenBookFolderBtn" type="button">폴더 선택</button>
+          <button class="btn-primary" id="openBookConfirmBtn" type="button">열기</button>
+        </div>
+        <div id="recentBooksList" class="list-scroll" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="card">
+        <h3>☁️ Google Drive 원격 책 불러오기 · 휴대용 묶음(.zip)</h3>
+        <div class="panel-actions" style="margin-bottom:8px;">
+          <button class="btn-secondary" id="loadRemoteBooksBtn" type="button">☁️ 드라이브 책 목록 조회</button>
+          <button class="btn-secondary" id="importBookZipBtn" type="button">📦 .zip 책 가져오기</button>
+          <button class="btn-secondary" id="exportBookZipBtn" type="button">💾 현재 책 .zip 내보내기</button>
+        </div>
+        <div id="remoteBooksList" class="list-scroll"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 모달 2: 글꼴 · 들여쓰기 설정 -->
+<div class="modal-backdrop hidden" id="prefsModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>글꼴 · 들여쓰기 설정</h2>
+      <button class="modal-close" data-close-modal="prefsModal" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field-group">
+        <label>적용 범위</label>
+        <select class="field-select" id="prefsScopeSelect">
+          <option value="book">현재 책 전용</option>
+          <option value="global">모든 책 공통 기본값</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label>본문 글꼴</label>
+        <select class="field-select" id="prefsFontSelect">
+          <option value='"Noto Serif KR","Nanum Myeongjo","Batang",serif'>명조체 (Noto Serif KR / 바탕)</option>
+          <option value='"Pretendard","Noto Sans KR","Malgun Gothic",sans-serif'>고딕체 (Pretendard / 맑은 고딕)</option>
+          <option value='"KoPubWorldBatang","Batang",serif'>KoPub 바탕 / 바탕체</option>
+          <option value='"MaruBuri","Nanum Myeongjo",serif'>마루부리 / 나눔명조</option>
+        </select>
+      </div>
+      <div class="field-row">
+        <div class="field-group" style="flex:1;">
+          <label>글자 크기 (12~32px)</label>
+          <input class="field-input" id="prefsFontSizeInput" type="number" min="12" max="32" step="0.5" value="19">
+        </div>
+        <div class="field-group" style="flex:1;">
+          <label>줄 간격 (1.2~2.8)</label>
+          <input class="field-input" id="prefsLineHeightInput" type="number" min="1.2" max="2.8" step="0.1" value="2.0">
+        </div>
+      </div>
+      <div class="field-group">
+        <label>첫 줄 들여쓰기 너비</label>
+        <select class="field-select" id="prefsIndentModeSelect">
+          <option value="fullwidth">전각 1칸 (1em)</option>
+          <option value="spaces2">조금 넓게 (1.5em)</option>
+          <option value="spaces4">2칸 (2em)</option>
+          <option value="tab">넓게 (3em)</option>
+          <option value="none">들여쓰기 안 함</option>
+        </select>
+      </div>
+      <label class="search-opt"><input id="prefsIndentOnEnterChk" type="checkbox" checked> 본문 문단 첫 줄 자동 들여쓰기</label>
+      <label class="search-opt"><input id="prefsExportIndentChk" type="checkbox" checked> 출판(DOCX/EPUB) 시 첫 줄 들여쓰기 적용</label>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" data-close-modal="prefsModal" type="button">취소</button>
+      <button class="btn-primary" id="savePrefsBtn" type="button">저장</button>
+    </div>
+  </div>
+</div>
+
+<!-- 모달 3: 문자 변환 & 상태형 감싸기 매크로 -->
+<div class="modal-backdrop hidden" id="macrosModal">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <h2>문자 변환 · 감싸기 매크로</h2>
+      <button class="modal-close" data-close-modal="macrosModal" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field-row" style="justify-content:space-between;">
+        <div class="field-row">
+          <label style="font-size:13px; font-weight:700;">범위:</label>
+          <select class="field-select" id="macrosScopeSelect">
+            <option value="book">현재 책 전용</option>
+            <option value="global">모든 책 공통 기본값</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <button class="mini-btn" id="addReplaceMacroBtn" type="button">＋ 치환 규칙</button>
+          <button class="mini-btn accent" id="addStatefulMacroBtn" type="button">＋ 감싸기 매크로</button>
+        </div>
+      </div>
+      <div style="font-size:12px; color:var(--muted);">한글 조합이 끝난 뒤 지정 키(Space/Enter/즉시)로 발동하며, <code>Shift</code>를 누른 채 입력하면 변환을 건너뜁니다.</div>
+      <div id="macroRulesList" class="list-scroll"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" data-close-modal="macrosModal" type="button">닫기</button>
+      <button class="btn-primary" id="saveMacrosBtn" type="button">규칙 저장</button>
+    </div>
+  </div>
+</div>
+
+<!-- 모달 4: 책 전체 찾기 · 조사 보정 바꾸기 -->
+<div class="modal-backdrop hidden" id="bookReplaceModal">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <h2>책 전체 찾기 · 조사 자동 보정 바꾸기</h2>
+      <button class="modal-close" data-close-modal="bookReplaceModal" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field-row">
+        <input class="field-input" id="bookSearchInput" type="text" style="flex:1;" placeholder="찾을 단어">
+        <input class="field-input" id="bookReplaceInput" type="text" style="flex:1;" placeholder="바꿀 단어">
+        <button class="btn-secondary" id="bookSearchPreviewBtn" type="button">미리보기</button>
+      </div>
+      <div class="field-row">
+        <label class="search-opt"><input id="bookOptJosaChk" type="checkbox" checked> 조사 자동 보정 (은/는·이/가·을/를·으로/로 등)</label>
+        <label class="search-opt"><input id="bookOptCaseChk" type="checkbox"> 대소문자 구분</label>
+      </div>
+      <div id="bookReplacePreviewList" class="list-scroll"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" data-close-modal="bookReplaceModal" type="button">닫기</button>
+      <button class="btn-primary" id="bookReplaceApplyBtn" type="button">책 전체 일괄 바꾸기 (스냅샷 보존)</button>
+    </div>
+  </div>
+</div>
+
+<!-- 모달 5: 마일스톤 스냅샷 -->
+<div class="modal-backdrop hidden" id="milestoneModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>마일스톤 스냅샷 남기기</h2>
+      <button class="modal-close" data-close-modal="milestoneModal" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field-row">
+        <input class="field-input" id="milestoneLabelInput" type="text" style="flex:1;" placeholder="예: 초고 탈고, 1차 퇴고 완료">
+        <button class="btn-primary" id="milestoneSaveBtn" type="button">스냅샷 저장</button>
+      </div>
+      <div id="milestoneList" class="list-scroll"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 모달 6: 휴지통 -->
+<div class="modal-backdrop hidden" id="trashModal">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h2>🗑️ 휴지통</h2>
+      <button class="modal-close" data-close-modal="trashModal" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="trashList" class="list-scroll"></div>
+    </div>
+  </div>
+</div>
+
+<!-- 모달 7: 비파괴 되돌리기 · 타임랩스 -->
+<div class="modal-backdrop hidden" id="replayModal">
+  <div class="modal-card replay-wide">
+    <div class="modal-head">
+      <div>
+        <h2 id="replayModalTitle">🕒 되돌리기 · 타임랩스</h2>
+        <div id="replaySummaryLine" style="font-size:12px; color:var(--muted); margin-top:2px;"></div>
+      </div>
+      <button class="modal-close" data-close-modal="replayModal" type="button">×</button>
+    </div>
+    <div class="modal-body" style="flex:1; min-height:0; overflow:hidden;">
+      <div class="replay-controls">
+        <button class="btn-primary" id="replayPlayBtn" type="button">▶ 재생</button>
+        <button class="mini-btn" id="replayStartBtn" type="button">⏮</button>
+        <button class="mini-btn" id="replayPrevBtn" type="button">◀</button>
+        <input id="replayScrubber" type="range" min="0" max="0" value="0">
+        <button class="mini-btn" id="replayNextBtn" type="button">▶</button>
+        <button class="mini-btn" id="replayEndBtn" type="button">⏭</button>
+        <button class="mini-btn accent" id="replayViewTextBtn" type="button">과거 본문</button>
+        <button class="mini-btn" id="replayViewDiffBtn" type="button">현재와 Diff</button>
+      </div>
+      <div id="replayStepInfo" style="font-size:12.5px; color:var(--muted);"></div>
+
+      <div class="replay-split">
+        <div class="replay-main">
+          <div class="replay-preview" id="replayContentBox"></div>
+          <div class="replay-diff hidden" id="replayDiffBox"></div>
+        </div>
+        <aside class="replay-side">
+          <div class="replay-side-tabs">
+            <button class="mini-btn accent" data-replay-tab="sessions" type="button">세션</button>
+            <button class="mini-btn" data-replay-tab="milestones" type="button">마일스톤</button>
+            <button class="mini-btn" data-replay-tab="large" type="button">대량 삽입</button>
+          </div>
+          <div class="replay-list" id="replaySideList"></div>
+        </aside>
+      </div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between; flex-wrap:wrap;">
+      <div class="field-row">
+        <button class="btn-secondary" id="replayExportHtmlBtn" type="button">📄 이 씬 HTML 증명서</button>
+        <button class="btn-secondary" id="replayExportZipBtn" type="button">📦 책 전체 증명 묶음(ZIP)</button>
+      </div>
+      <div class="field-row">
+        <button class="btn-secondary" id="replayInsertCursorBtn" type="button" title="과거 본문에서 드래그한 문단을 현재 커서에 삽입">📥 선택 문단 커서 삽입</button>
+        <button class="btn-secondary" id="replaySaveDrawerBtn" type="button" title="과거 본문에서 드래그한 문단을 서랍에 보관">🗂️ 선택 문단 서랍 보관</button>
+        <button class="btn-primary" id="replayRestoreFullBtn" type="button">⏪ 이 시점으로 전체 복구</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 시작 시 Google Drive 로그인 안내 모달 -->
+<div class="modal-backdrop hidden" id="googleLoginModal" role="dialog" aria-modal="true" style="z-index:112;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2>☁️ Google Drive 연결</h2>
+      <button class="modal-close" id="closeGoogleLoginModalBtn" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:13.5px; line-height:1.65; color:var(--text);">
+        Google 계정으로 로그인하면 원고가 안전하게 자동 백업되고, 다른 PC에서도 바로 이어 쓸 수 있습니다.
+      </div>
+      <label class="search-opt" style="margin-top:4px;">
+        <input id="startupPublicPcChk" type="checkbox"> 공용 PC 모드 (창 닫을 때 자동 백업 후 로그아웃 · 기록 삭제)
+      </label>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" id="startupSkipLoginBtn" type="button">나중에 하기</button>
+      <button class="btn-primary" id="startupGoogleLoginBtn" type="button">🔑 Google로 로그인</button>
+    </div>
+  </div>
+</div>
+
+<!-- 시작 시 새 버전 업데이트 확인 모달 (B안) -->
+<div class="modal-backdrop hidden" id="updatePromptModal" role="dialog" aria-modal="true" style="z-index:114;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2>⬆️ 새 버전 업데이트</h2>
+      <button class="modal-close" id="closeUpdatePromptModalBtn" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="updateModalSummary" style="font-size:13.5px; line-height:1.65; color:var(--text);"></div>
+      <div id="updateModalNotes" class="hidden" style="font-size:12.5px; line-height:1.55; color:var(--muted); max-height:140px; overflow-y:auto; white-space:pre-line; padding:10px 12px; background:var(--panel-soft, rgba(128,128,128,0.08)); border-radius:8px; margin-top:8px;"></div>
+      <div id="updateModalProgress" class="hidden" style="font-size:13px; font-weight:600; color:var(--accent); margin-top:10px;">
+        새 버전을 내려받아 적용하고 있습니다…
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" id="updateLaterBtn" type="button">나중에</button>
+      <button class="btn-primary" id="updateNowBtn" type="button">지금 업데이트</button>
+    </div>
+  </div>
+</div>
+
+<!-- 공통 입력 / 확인 모달 -->
+<div class="modal-backdrop hidden" id="dialogModal" role="dialog" aria-modal="true" style="z-index:115;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2 id="dialogTitle">확인</h2>
+      <button class="modal-close" id="dialogCloseBtn" type="button">×</button>
+    </div>
+    <div class="modal-body">
+      <div id="dialogMessage" style="font-size:13.5px; line-height:1.6; white-space:pre-line; color:var(--text);"></div>
+      <input class="field-input hidden" id="dialogInput" type="text">
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" id="dialogCancelBtn" type="button">취소</button>
+      <button class="btn-primary" id="dialogConfirmBtn" type="button">확인</button>
+    </div>
+  </div>
+</div>
+
+<!-- 종료 전 안전 저장 · 백업 현황 모달 -->
+<div class="modal-backdrop hidden" id="shutdownModal" role="dialog" aria-modal="true" style="z-index:120;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2 id="shutdownModalTitle">☁️ 종료 전 안전 저장 · 백업 중</h2>
+    </div>
+    <div class="modal-body">
+      <div id="shutdownStatusText" style="font-size:13.5px; line-height:1.55; color:var(--text);">
+        원고와 작업 기록을 안전하게 정리하고 있습니다…
+      </div>
+      <div class="shutdown-progress-track">
+        <div class="shutdown-progress-fill" id="shutdownProgressFill" style="width:15%;"></div>
+      </div>
+      <ul class="shutdown-steps" id="shutdownStepsList">
+        <li class="active" data-step="flush">원고 · 저널 디스크 저장</li>
+        <li data-step="snapshot">저널 DB 무결성 검증 · 스냅샷</li>
+        <li data-step="proof">일별 증명서 · 시간 도장 확인</li>
+        <li data-step="upload">Google Drive 백업 업로드</li>
+      </ul>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary hidden" id="skipShutdownBackupBtn" type="button">백업 건너뛰고 바로 종료</button>
+    </div>
+  </div>
+</div>
+
+<!-- 토스트 -->
+<div class="toast-stack" id="toastContainer"></div>
+</body>
+</html>

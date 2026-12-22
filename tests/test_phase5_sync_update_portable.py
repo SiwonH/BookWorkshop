@@ -1,0 +1,770 @@
+"""Phase 5 tests: auto books allocation, GitHub Releases updater, multi-PC sync, portable ZIP, and guest mode."""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from app.book_manager import (
+    allocate_book_dir,
+    export_book_zip,
+    import_book_zip,
+    sanitize_folder_name,
+)
+from app.editor_store import EditorStore
+from app.gdrive_backup import (
+    GDriveBackupManager,
+    list_remote_books,
+    read_pending_backup,
+    restore_remote_book_by_slug,
+)
+from app.gdrive_client import (
+    GDriveAuthStore,
+    _fallback_client_secret_paths,
+    build_pkce_pair,
+    parse_client_secret_json,
+)
+from app.main import WorkshopAPI, run_background_backup
+from app.updater import (
+    check_github_update,
+    download_and_stage_update,
+    is_newer_version,
+    normalize_github_repo,
+)
+from tests.test_phase4_publish_backup import LocalFakeDriveClient, _fake_tsr
+
+
+class TestPhase5Features(unittest.TestCase):
+    def test_sanitize_and_allocate_book_dir_and_blank_create(self) -> None:
+        self.assertEqual(sanitize_folder_name('소설: "새벽" / <초고>'), "소설_ _새벽_ _ _초고_")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            books_root = tmp_dir / "books"
+
+            p1 = allocate_book_dir(books_root, "밤의 공방")
+            self.assertEqual(p1, (books_root / "밤의 공방").resolve())
+            p1.mkdir(parents=True, exist_ok=True)
+            p2 = allocate_book_dir(books_root, "밤의 공방")
+            self.assertEqual(p2, (books_root / "밤의 공방_2").resolve())
+
+            api = WorkshopAPI(global_dir=tmp_dir / "global", books_dir=books_root, snapshot_delay=0.05)
+            try:
+                res = api.create_book("", "달빛 산책", "작가")
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(Path(res["book_dir"]).is_dir())
+                self.assertEqual(Path(res["book_dir"]).parent, books_root.resolve())
+                self.assertEqual(Path(res["book_dir"]).name, "달빛 산책")
+                self.assertEqual(res["app_mode"], "normal")
+                self.assertIn("app_version", res)
+            finally:
+                api.shutdown()
+
+    def test_github_releases_updater_pure_https(self) -> None:
+        self.assertEqual(normalize_github_repo("https://github.com/writer/BookWorkshop.git"), "writer/BookWorkshop")
+        self.assertEqual(normalize_github_repo(""), "")
+        with self.assertRaises(ValueError):
+            normalize_github_repo("invalid_repo_format")
+
+        self.assertTrue(is_newer_version("v1.2.0", "1.0.0"))
+        self.assertFalse(is_newer_version("v1.0.0", "1.0.0"))
+        self.assertFalse(is_newer_version("v0.9.9", "1.0.0"))
+
+        unconf = check_github_update("", "1.0.0")
+        self.assertTrue(unconf["ok"])
+        self.assertFalse(unconf["configured"])
+        self.assertFalse(unconf["has_update"])
+
+        def fake_fetch(_url: str, _timeout: float) -> dict:
+            return {
+                "tag_name": "v1.1.0",
+                "html_url": "https://github.com/writer/BookWorkshop/releases/tag/v1.1.0",
+                "body": "버그 수정 및 속도 개선",
+                "assets": [
+                    {
+                        "name": "BookWorkshop.exe",
+                        "size": 20480000,
+                        "browser_download_url": "https://github.com/writer/BookWorkshop/releases/download/v1.1.0/BookWorkshop.exe",
+                    }
+                ],
+            }
+
+        res = check_github_update("writer/BookWorkshop", "1.0.0", fetcher=fake_fetch)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["configured"])
+        self.assertTrue(res["has_update"])
+        self.assertEqual(res["latest_version"], "1.1.0")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe_path = Path(tmp) / "BookWorkshop.exe"
+            exe_path.write_bytes(b"MZ" + b"\x00" * 2048)
+
+            def fake_dl(_url: str, dest: Path, _timeout: float) -> int:
+                payload = b"MZ" + b"\x90" * 4096
+                dest.write_bytes(payload)
+                return len(payload)
+
+            staged = download_and_stage_update(res["download_url"], exe_path, downloader=fake_dl)
+            self.assertTrue(staged["ok"])
+            self.assertTrue(Path(staged["staged_path"]).is_file())
+
+    def test_multi_pc_remote_list_check_newer_and_sync_pull(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            remote_root = tmp_dir / "fake_gdrive"
+            client = LocalFakeDriveClient(remote_root)
+
+            # PC 1: create, write, and back up to Google Drive
+            pc1_dir = tmp_dir / "pc1_book"
+            from app.book_manager import BookManager
+
+            bm1 = BookManager()
+            bm1.create_book(pc1_dir, "장거리 여행", "지은이")
+            sid = bm1.get_book()["parts"][0]["chapters"][0]["scenes"][0]["id"]
+            st1 = EditorStore(pc1_dir, snapshot_delay=0.05)
+            st1.initialize()
+            st1.ensure_scene(sid)
+            st1.apply_operation(scene_id=sid, base_revision=0, start_offset=0, delete_count=0, insert_text="첫 번째 PC에서 쓴 초고.")
+            st1.flush_all()
+
+            mgr1 = GDriveBackupManager(
+                pc1_dir,
+                bm1,
+                st1,
+                client=client,
+                tsa_requester=lambda *_args, **_kw: {"ok": True, "tsa_url": "https://fake.tsa", "tsr_bytes": _fake_tsr()},
+            )
+            up1 = mgr1.run_backup(reason="pc1_init", proof_date="2026-12-01")
+            self.assertTrue(up1["ok"], up1)
+            st1.close()
+
+            # PC 2 (fresh empty PC, NO book open): list remote books and restore by slug
+            listed = list_remote_books("BookWorkshop_Backup", client=client)
+            self.assertTrue(listed["ok"], listed)
+            self.assertEqual([b["slug"] for b in listed["books"]], ["장거리 여행"])
+
+            pc2_dir = tmp_dir / "pc2_book"
+            rest = restore_remote_book_by_slug("BookWorkshop_Backup", "장거리 여행", pc2_dir, client=client)
+            self.assertTrue(rest["ok"], rest)
+
+            bm2 = BookManager()
+            bm2.load_book(pc2_dir)
+            st2 = EditorStore(pc2_dir, snapshot_delay=0.05)
+            st2.initialize()
+            doc2 = st2.ensure_scene(sid)
+            self.assertEqual(doc2["content"], "첫 번째 PC에서 쓴 초고.")
+
+            # PC 2 edits & uploads newer backup
+            st2.apply_operation(scene_id=sid, base_revision=doc2["revision"], start_offset=len(doc2["content"]), delete_count=0, insert_text=" 두 번째 PC에서 이어 씀.")
+            st2.flush_all()
+            mgr2 = GDriveBackupManager(
+                pc2_dir,
+                bm2,
+                st2,
+                client=client,
+                tsa_requester=lambda *_args, **_kw: {"ok": True, "tsa_url": "https://fake.tsa", "tsr_bytes": _fake_tsr()},
+            )
+            up2 = mgr2.run_backup(reason="pc2_update", proof_date="2026-12-08")
+            self.assertTrue(up2["ok"], up2)
+            st2.close()
+
+            db_dir = remote_root / "BookWorkshop_Backup" / "장거리 여행" / "db"
+            newer_db = db_dir / "journal_2099-01-01_000000.db"
+            shutil.copy2(next(db_dir.glob("journal_*.db")), newer_db)
+
+            st1_re = EditorStore(pc1_dir, snapshot_delay=0.05)
+            st1_re.initialize()
+            mgr1_re = GDriveBackupManager(pc1_dir, bm1, st1_re, client=client)
+            chk = mgr1_re.check_remote_newer()
+            self.assertTrue(chk["ok"])
+            self.assertTrue(chk["has_newer"])
+
+            pulled = mgr1_re.sync_pull_into_current()
+            self.assertTrue(pulled["ok"], pulled)
+            self.assertTrue(Path(pulled["safety_backup_dir"]).is_dir())
+
+            st1_after = EditorStore(pc1_dir, snapshot_delay=0.05)
+            st1_after.initialize()
+            doc1_after = st1_after.ensure_scene(sid)
+            self.assertIn("두 번째 PC에서 이어 씀.", doc1_after["content"])
+            st1_after.close()
+
+    def test_gdrive_oauth_store_pkce_and_public_pc_wipe(self) -> None:
+        cid, csec = parse_client_secret_json({"installed": {"client_id": "123.apps.googleusercontent.com", "client_secret": "sec_abc"}})
+        self.assertEqual(cid, "123.apps.googleusercontent.com")
+        self.assertEqual(csec, "sec_abc")
+        verifier, challenge = build_pkce_pair()
+        self.assertGreaterEqual(len(verifier), 43)
+        self.assertGreaterEqual(len(challenge), 43)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            api = WorkshopAPI(global_dir=tmp_dir / "global", books_dir=tmp_dir / "books", snapshot_delay=0.05)
+            api.create_book("", "공용피씨 테스트", "작가")
+            api.save_gdrive_oauth_client(cid, csec)
+            self.assertTrue(api.gdrive_auth.has_client())
+
+            # Normal mode persists token to disk
+            api.gdrive_auth.save_token({"access_token": "a1", "refresh_token": "r1", "expires_at": 9999999999, "email": "u@g.com"}, public_pc_mode=False)
+            self.assertTrue(api.gdrive_auth.token_path.is_file())
+
+            # Public PC mode wipes disk token and clears everything on shutdown
+            api.gdrive_auth.save_token({"access_token": "a2", "refresh_token": "r2", "expires_at": 9999999999, "email": "u@g.com"}, public_pc_mode=True)
+            self.assertFalse(api.gdrive_auth.token_path.is_file())
+            self.assertTrue(api.gdrive_auth.is_public_pc_mode())
+            api.shutdown(run_close_backup=True)
+            self.assertFalse(api.gdrive_auth.is_signed_in())
+            self.assertFalse(api.gdrive_auth.token_path.is_file())
+            self.assertEqual(api.app_state.load()["last_book_path"], "")
+
+    def test_bundled_meipass_client_secret_fallback(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_meipass = Path(tmp) / "mei"
+            fake_meipass.mkdir()
+            secret_file = fake_meipass / "client_secret.json"
+            secret_file.write_text('{"installed":{"client_id":"bundled_cid","client_secret":"bundled_sec"}}', encoding="utf-8")
+
+            with patch.object(sys, "frozen", True, create=True), patch.object(sys, "_MEIPASS", str(fake_meipass), create=True):
+                paths = _fallback_client_secret_paths()
+                self.assertIn(secret_file.resolve(), paths)
+                store = GDriveAuthStore(Path(tmp) / "global")
+                self.assertTrue(store.has_client())
+                self.assertEqual(store.get_client(), ("bundled_cid", "bundled_sec"))
+
+    def test_last_scene_persistence_and_bootstrap_gdrive_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            global_dir = tmp_dir / "global"
+            books_dir = tmp_dir / "books"
+
+            api1 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            boot1 = api1.create_book("", "기억 테스트", "작가")
+            ch_id = boot1["book"]["parts"][0]["chapters"][0]["id"]
+            sc2 = api1.create_scene(ch_id, "두 번째 씬")["scene"]["id"]
+            api1.open_scene(sc2)
+            self.assertIn("gdrive_status", api1.get_bootstrap())
+            api1.shutdown()
+
+            api2 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            try:
+                boot2 = api2.get_bootstrap()
+                self.assertEqual(boot2["last_scene_id"], sc2)
+            finally:
+                api2.shutdown()
+
+    def test_portable_zip_export_import_and_zipslip_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            api = WorkshopAPI(global_dir=tmp_dir / "global", books_dir=tmp_dir / "books", snapshot_delay=0.05)
+            try:
+                boot = api.create_book("", "휴대용 테스트", "작가")
+                sid = boot["book"]["parts"][0]["chapters"][0]["scenes"][0]["id"]
+                api.apply_operation(sid, 0, 0, 0, "ZIP으로 옮기는 소설 원고.")
+                zip_out = tmp_dir / "portable.zip"
+                exp = api.export_book_zip(str(zip_out))
+                self.assertTrue(exp["ok"], exp)
+                self.assertTrue(zip_out.is_file())
+            finally:
+                api.shutdown()
+
+            dest_dir = tmp_dir / "imported_book"
+            imp = import_book_zip(zip_out, dest_dir)
+            self.assertTrue(imp["ok"], imp)
+            self.assertTrue((dest_dir / "book.json").is_file())
+            self.assertTrue(imp["integrity"]["ok"])
+
+            bad_zip = tmp_dir / "bad.zip"
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("book.json", "{}")
+                zf.writestr("../evil.txt", "nope")
+            with self.assertRaises(ValueError):
+                import_book_zip(bad_zip, tmp_dir / "evil_dest")
+
+    def test_close_instant_without_edits_and_bg_or_modal_with_edits(self) -> None:
+        import json
+        import re
+        import threading
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            global_dir = tmp_dir / "global"
+            books_dir = tmp_dir / "books"
+            remote_root = tmp_dir / "fake_gdrive"
+            fake_client = LocalFakeDriveClient(remote_root)
+
+            # Session 1: create book & edit, then close
+            api1 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            boot = api1.create_book("", "종료 테스트", "작가")
+            book_dir = Path(boot["book_dir"])
+            sid = boot["book"]["parts"][0]["chapters"][0]["scenes"][0]["id"]
+            api1.apply_operation(sid, 0, 0, 0, "첫 문장 작성.")
+            api1.shutdown()
+
+            # Session 2: reopen book & scene without edits -> instant close, no pending marker
+            api2 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            try:
+                api2.gdrive_client = fake_client
+                if api2.backup_manager is not None:
+                    api2.backup_manager.client = fake_client
+                api2.open_scene(sid)
+                self.assertIsNotNone(api2.backup_scheduler)
+                self.assertFalse(api2.backup_scheduler.has_pending_changes())
+                self.assertTrue(api2.handle_window_closing(run_close_backup=True))
+                self.assertIsNone(read_pending_backup(book_dir))
+            finally:
+                api2.shutdown()
+
+            # Session 3: normal mode edit -> instant close + detached --bg-backup worker
+            api3 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            try:
+                api3.gdrive_client = fake_client
+                assert api3.backup_manager is not None
+                api3.backup_manager.client = fake_client
+                opened3 = api3.open_scene(sid)
+                doc3 = opened3["document"]
+                api3.apply_operation(sid, doc3["revision"], len(doc3["content"]), 0, " 일반종료.")
+                with patch.object(api3, "_spawn_background_backup", return_value=True) as mock_spawn:
+                    self.assertTrue(api3.handle_window_closing(run_close_backup=True))
+                mock_spawn.assert_called_once_with(book_dir.resolve(), global_dir.resolve())
+                self.assertIsNotNone(read_pending_backup(book_dir))
+                rc = run_background_backup(
+                    book_dir,
+                    global_dir,
+                    client=fake_client,
+                    tsa_requester=lambda *_a, **_kw: {"ok": True, "tsa_url": "https://fake.tsa", "tsr_bytes": _fake_tsr()},
+                )
+                self.assertEqual(rc, 0)
+                self.assertIsNone(read_pending_backup(book_dir))
+                last_bg = json.loads((global_dir / "last_bg_backup.json").read_text(encoding="utf-8"))
+                self.assertTrue(last_bg["ok"])
+            finally:
+                api3.shutdown()
+
+            # Session 4: public PC mode edit -> non-blocking progress modal + destroy
+            api4 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            api4.save_gdrive_oauth_client("cid_pub", "csec_pub")
+            api4.gdrive_auth.save_token(
+                {"access_token": "tok", "refresh_token": "ref", "expires_at": 9999999999, "email": "u@g.com"},
+                public_pc_mode=True,
+            )
+            destroyed = threading.Event()
+            js_calls: list[str] = []
+            closing_tid = threading.get_ident()
+            js_tids: list[int] = []
+
+            class MockWindow:
+                def set_title(self, _t: str) -> None:
+                    pass
+
+                def run_js(self, code: str) -> None:
+                    js_tids.append(threading.get_ident())
+                    js_calls.append(code)
+
+                def destroy(self) -> None:
+                    destroyed.set()
+
+            try:
+                api4.gdrive_client = fake_client
+                assert api4.backup_manager is not None
+                api4.backup_manager.client = fake_client
+                api4.backup_manager._tsa_requester = lambda *_a, **_kw: {
+                    "ok": True,
+                    "tsa_url": "https://fake.tsa",
+                    "tsr_bytes": _fake_tsr(),
+                }
+                api4.attach_window(MockWindow())
+                opened4 = api4.open_scene(sid)
+                doc4 = opened4["document"]
+                op_res = api4.apply_operation(sid, doc4["revision"], len(doc4["content"]), 0, " 공용종료.")
+                self.assertTrue(op_res["ok"], op_res)
+                self.assertTrue(api4.backup_scheduler.has_pending_changes())
+
+                should_close_now = api4.handle_window_closing(run_close_backup=True)
+                self.assertFalse(should_close_now)
+                self.assertTrue(destroyed.wait(timeout=5.0), "Background shutdown never destroyed window")
+                self.assertTrue(js_tids)
+                self.assertTrue(all(tid != closing_tid for tid in js_tids), "run_js called synchronously on UI closing thread")
+
+                steps: list[str] = []
+                for call in js_calls:
+                    m = re.search(r"onShutdownProgress\((\{.*\})\);", call)
+                    if m:
+                        steps.append(json.loads(m.group(1))["step"])
+                for expected in ("flush", "snapshot", "proof", "upload", "done"):
+                    self.assertIn(expected, steps, f"Missing '{expected}' stage in {steps}")
+            finally:
+                api4.shutdown()
+
+    def test_idle_debounce_auto_backup_and_explorer_space_path(self) -> None:
+        import time
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            global_dir = tmp_dir / "global"
+            book_with_spaces = tmp_dir / "내 작품 공방" / "공백 있는 책"
+            remote_root = tmp_dir / "fake_gdrive"
+            fake_client = LocalFakeDriveClient(remote_root)
+
+            api = WorkshopAPI(global_dir=global_dir, books_dir=tmp_dir / "내 작품 공방", snapshot_delay=0.05)
+            try:
+                boot = api.create_book(str(book_with_spaces), "여백 테스트", "작가")
+                sid = boot["book"]["parts"][0]["chapters"][0]["scenes"][0]["id"]
+                assert api.backup_manager is not None
+                api.backup_manager.client = fake_client
+                api.backup_manager._tsa_requester = lambda *_a, **_kw: {
+                    "ok": True,
+                    "tsa_url": "https://fake.tsa",
+                    "tsr_bytes": _fake_tsr(),
+                }
+                api.open_scene(sid)
+                api.apply_operation(sid, 0, 0, 0, "멈추면 자동 백업된다.")
+                assert api.backup_scheduler is not None
+                self.assertTrue(api.backup_scheduler.has_pending_changes())
+                api.backup_scheduler.notify_change(delay_seconds=0.12)
+
+                deadline = time.monotonic() + 5.0
+                while time.monotonic() < deadline and api.backup_scheduler.has_pending_changes():
+                    time.sleep(0.05)
+                self.assertFalse(api.backup_scheduler.has_pending_changes())
+
+                bundle = api.export_book_proof_bundle(True)
+                self.assertTrue(bundle["ok"], bundle)
+                with patch("app.main.subprocess.Popen") as mock_popen, patch.object(sys, "platform", "win32"):
+                    res = api.open_path_in_explorer(bundle["zip_path"])
+                self.assertTrue(res["ok"], res)
+                mock_popen.assert_called_once()
+                cmd_arg = mock_popen.call_args.args[0]
+                self.assertIsInstance(cmd_arg, str)
+                self.assertTrue(cmd_arg.startswith('explorer /select,"'))
+                self.assertIn("내 작품 공방", cmd_arg)
+            finally:
+                api.shutdown()
+
+    def test_attach_window_does_not_call_set_title_before_shown(self) -> None:
+        import threading
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            global_dir = tmp_dir / "global"
+            books_dir = tmp_dir / "books"
+
+            api1 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            api1.create_book("", "제목 테스트", "작가")
+            api1.shutdown()
+
+            api2 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
+            try:
+                self.assertEqual(api2.current_window_title(), "BookWorkshop — 제목 테스트")
+                shown_ev = threading.Event()
+                titles: list[str] = []
+
+                class MockTitleWindow:
+                    events = SimpleNamespace(shown=shown_ev)
+
+                    def set_title(self, title: str) -> None:
+                        if not shown_ev.is_set():
+                            raise AssertionError("set_title must not be called before shown")
+                        titles.append(title)
+
+                api2.attach_window(MockTitleWindow())
+                api2._update_window_title("제목 테스트")
+                self.assertEqual(titles, [])
+
+                shown_ev.set()
+                api2._update_window_title("새 제목")
+                self.assertEqual(titles, ["BookWorkshop — 새 제목"])
+            finally:
+                api2.shutdown()
+
+    def test_bundle_package_install_integrity_and_prefer_bundle_check(self) -> None:
+        import json
+        import time
+        from unittest.mock import patch
+        from app.updater import (
+            build_app_bundle_zip,
+            check_github_update,
+            download_and_install_bundle,
+            launch_windows_relaunch,
+            launch_windows_self_replace,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            src_app = tmp_dir / "src_app"
+            shutil.copytree(ROOT_DIR / "app", src_app, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            # Add forbidden client_secret.json inside source to verify exclusion
+            (src_app / "client_secret.json").write_text('{"installed":{"client_id":"secret"}}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_app_bundle_zip(src_app, tmp_dir / "bad.zip", version="1.0.5")
+            (src_app / "client_secret.json").unlink()
+
+            zip_path = tmp_dir / "app_bundle.zip"
+            built = build_app_bundle_zip(src_app, zip_path, version="1.0.5")
+            self.assertTrue(built["ok"])
+            self.assertGreater(built["file_count"], 5)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                names = zf.namelist()
+                self.assertIn("bundle_manifest.json", names)
+                self.assertIn("app/__init__.py", names)
+                self.assertTrue(all("__pycache__" not in n for n in names))
+                self.assertTrue(all("client_secret.json" not in n.lower() for n in names))
+
+            # check_github_update prefers bundle when present, falls back to exe
+            def rel_with_both(_url: str, _t: float) -> dict:
+                return {
+                    "tag_name": "v1.0.5",
+                    "assets": [
+                        {"name": "BookWorkshop.exe", "size": 20_000_000, "browser_download_url": "https://example.com/BookWorkshop.exe"},
+                        {"name": "app_bundle.zip", "size": built["size"], "browser_download_url": "https://example.com/app_bundle.zip"},
+                    ],
+                }
+
+            pref_bundle = check_github_update("writer/BookWorkshop", "1.0.0", prefer_bundle=True, fetcher=rel_with_both)
+            self.assertTrue(pref_bundle["has_update"])
+            self.assertEqual(pref_bundle["update_type"], "bundle")
+            self.assertEqual(pref_bundle["asset_name"], "app_bundle.zip")
+
+            pref_exe = check_github_update("writer/BookWorkshop", "1.0.0", prefer_bundle=False, fetcher=rel_with_both)
+            self.assertEqual(pref_exe["update_type"], "exe")
+            self.assertEqual(pref_exe["asset_name"], "BookWorkshop.exe")
+
+            bundles_dir = tmp_dir / "bundles"
+
+            def copy_zip_dl(dest_src: Path):
+                def _dl(_url: str, dest: Path, _t: float) -> int:
+                    shutil.copy2(dest_src, dest)
+                    return dest.stat().st_size
+                return _dl
+
+            # Install v1.0.1 -> v1.0.2 -> v1.0.3 -> v1.0.4 -> v1.0.5 and verify pruning + active/previous
+            for v in ("1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5"):
+                z_v = tmp_dir / f"bundle_{v}.zip"
+                build_app_bundle_zip(src_app, z_v, version=v)
+                res_v = download_and_install_bundle(
+                    f"https://example.com/{v}/app_bundle.zip",
+                    v,
+                    bundles_dir,
+                    downloader=copy_zip_dl(z_v),
+                )
+                self.assertTrue(res_v["ok"])
+                time.sleep(0.02)
+
+            active_data = json.loads((bundles_dir / "active.json").read_text(encoding="utf-8"))
+            self.assertEqual(active_data["version"], "1.0.5")
+            self.assertEqual(active_data["dir"], "v1.0.5")
+            self.assertEqual(active_data["previous_dir"], "v1.0.4")
+            kept_dirs = [d.name for d in bundles_dir.iterdir() if d.is_dir() and d.name.startswith("v")]
+            self.assertLessEqual(len(kept_dirs), 3)
+            self.assertIn("v1.0.5", kept_dirs)
+            self.assertIn("v1.0.4", kept_dirs)
+
+            # Reject ZipSlip
+            zipslip_zip = tmp_dir / "zipslip.zip"
+            with zipfile.ZipFile(zipslip_zip, "w") as zf:
+                zf.writestr("../evil.txt", b"bad")
+                zf.writestr("app/__init__.py", b'APP_VERSION = "9.9.9"\n')
+            with self.assertRaises(ValueError):
+                download_and_install_bundle("https://example.com/z.zip", "9.9.9", bundles_dir, downloader=copy_zip_dl(zipslip_zip))
+
+            # Reject SHA-256 tamper
+            tamper_zip = tmp_dir / "tamper.zip"
+            build_app_bundle_zip(src_app, tamper_zip, version="1.0.6")
+            tamper_mod = tmp_dir / "tamper_mod.zip"
+            with zipfile.ZipFile(tamper_zip, "r") as zin, zipfile.ZipFile(tamper_mod, "w") as zout:
+                for item in zin.infolist():
+                    data = zin.read(item.filename)
+                    if item.filename == "app/__init__.py":
+                        data = b'APP_VERSION = "1.0.6"\n# tampered\n'
+                    zout.writestr(item, data)
+            with self.assertRaises(RuntimeError):
+                download_and_install_bundle("https://example.com/t.zip", "1.0.6", bundles_dir, downloader=copy_zip_dl(tamper_mod))
+
+            # Reject Python syntax error inside bundle
+            bad_py_app = tmp_dir / "bad_py_app"
+            shutil.copytree(src_app, bad_py_app)
+            (bad_py_app / "broken.py").write_text("def oops(:\n    pass\n", encoding="utf-8")
+            bad_py_zip = tmp_dir / "bad_py.zip"
+            build_app_bundle_zip(bad_py_app, bad_py_zip, version="1.0.7")
+            with self.assertRaises(SyntaxError):
+                download_and_install_bundle("https://example.com/b.zip", "1.0.7", bundles_dir, downloader=copy_zip_dl(bad_py_zip))
+
+            # Korean + space paths in relaunch / self-replace PowerShell WaitForExit scripts
+            kor_dir = tmp_dir / "공방 작업실" / "Book Workshop"
+            kor_dir.mkdir(parents=True, exist_ok=True)
+            kor_exe = kor_dir / "BookWorkshop.exe"
+            kor_exe.write_bytes(b"MZ" + b"\x00" * 512)
+            staged_exe = kor_dir / "BookWorkshop.exe.new"
+            staged_exe.write_bytes(b"MZ" + b"\x00" * 512)
+
+            with patch("app.updater.subprocess.Popen") as mock_popen:
+                relaunch_ps1 = launch_windows_relaunch(kor_exe, 43210)
+                replace_ps1 = launch_windows_self_replace(staged_exe, kor_exe, 43210)
+            self.assertEqual(mock_popen.call_count, 2)
+            self.assertEqual(relaunch_ps1.suffix, ".ps1")
+            self.assertEqual(replace_ps1.suffix, ".ps1")
+            relaunch_raw = relaunch_ps1.read_bytes()
+            replace_raw = replace_ps1.read_bytes()
+            self.assertTrue(relaunch_raw.startswith(b"\xef\xbb\xbf"))
+            self.assertTrue(replace_raw.startswith(b"\xef\xbb\xbf"))
+            relaunch_txt = relaunch_raw.decode("utf-8-sig")
+            replace_txt = replace_raw.decode("utf-8-sig")
+            relaunch_ps1.unlink(missing_ok=True)
+            replace_ps1.unlink(missing_ok=True)
+            self.assertIn("WaitForExit(15000)", relaunch_txt)
+            self.assertIn("Start-Process", relaunch_txt)
+            self.assertIn(str(kor_exe.resolve()), relaunch_txt)
+            self.assertNotIn("tasklist", relaunch_txt.lower())
+            self.assertIn("WaitForExit(15000)", replace_txt)
+            self.assertIn("Move-Item", replace_txt)
+            self.assertIn(str(kor_exe.resolve()), replace_txt)
+            self.assertNotIn("tasklist", replace_txt.lower())
+
+            # Real end-to-end PowerShell WaitForExit relaunch verification in Korean-named folder
+            if sys.platform == "win32":
+                import subprocess
+                marker = kor_dir / "relaunched_ok.txt"
+                target_py = kor_dir / "relaunch_target.py"
+                target_py.write_text(
+                    f"from pathlib import Path\nPath({str(marker)!r}).write_text('ok', encoding='utf-8')\n",
+                    encoding="utf-8",
+                )
+                dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.35)"])
+                real_ps1 = launch_windows_relaunch(Path(sys.executable), dummy.pid, extra_args=[str(target_py)])
+                try:
+                    dummy.wait(timeout=5.0)
+                    deadline = time.monotonic() + 6.0
+                    while time.monotonic() < deadline and not marker.is_file():
+                        time.sleep(0.05)
+                    self.assertTrue(marker.is_file(), "PowerShell WaitForExit relaunch did not run target")
+                    deadline_clean = time.monotonic() + 3.0
+                    while time.monotonic() < deadline_clean and real_ps1.exists():
+                        time.sleep(0.05)
+                    self.assertFalse(real_ps1.exists(), "Relaunch .ps1 helper should clean itself up")
+                finally:
+                    real_ps1.unlink(missing_ok=True)
+
+    def test_launcher_candidate_resolution_and_corrupt_bundle_fallback(self) -> None:
+        import json
+        import launcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bundled_root = tmp_dir / "bundled"
+            bundles_dir = tmp_dir / "bundles"
+
+            for ver_label, root_p in (("1.0.2", bundled_root), ("1.0.1", bundles_dir / "v1.0.1"), ("1.0.5", bundles_dir / "v1.0.5")):
+                app_dir = root_p / "app"
+                (app_dir / "web").mkdir(parents=True, exist_ok=True)
+                (app_dir / "__init__.py").write_text(f'APP_VERSION = "{ver_label}"\n', encoding="utf-8")
+                (app_dir / "main.py").write_text("def cli_main(argv):\n    return 0\n", encoding="utf-8")
+                (app_dir / "web" / "index.html").write_text("<html></html>", encoding="utf-8")
+
+            # Stale cached bundle (1.0.1 < 1.0.2 bundled) must be skipped
+            (bundles_dir / "active.json").write_text(
+                json.dumps({"version": "1.0.1", "dir": "v1.0.1", "previous_dir": ""}),
+                encoding="utf-8",
+            )
+            cands_stale = launcher.resolve_app_candidates(bundled_root, bundles_dir)
+            self.assertEqual([k for k, _ in cands_stale], ["bundled"])
+
+            # Newer active bundle (1.0.5) + previous (1.0.1 skipped because < 1.0.2) -> active then bundled
+            (bundles_dir / "active.json").write_text(
+                json.dumps({"version": "1.0.5", "dir": "v1.0.5", "previous_dir": "v1.0.1"}),
+                encoding="utf-8",
+            )
+            cands_active = launcher.resolve_app_candidates(bundled_root, bundles_dir)
+            self.assertEqual([k for k, _ in cands_active], ["active", "bundled"])
+
+            # Corrupt v1.0.5 main.py (import error) -> launcher automatically disables it and falls back cleanly
+            (bundles_dir / "v1.0.5" / "app" / "main.py").write_text("raise ImportError('broken bundle')\n", encoding="utf-8")
+            (bundled_root / "app" / "main.py").write_text("def cli_main(argv):\n    return 42 if '--probe' in argv else 0\n", encoding="utf-8")
+            orig_sys_path = list(sys.path)
+            saved_app_mods = {
+                k: v for k, v in sys.modules.items()
+                if k == "app" or k.startswith("app.")
+            }
+            try:
+                rc = launcher.load_and_run(["--probe"], bundled_root=bundled_root, bundles_dir=bundles_dir)
+            finally:
+                sys.path[:] = orig_sys_path
+                launcher._purge_app_modules()
+                sys.modules.update(saved_app_mods)
+            self.assertEqual(rc, 42)
+            # Ensure active.json cleared broken v1.0.5
+            active_after = json.loads((bundles_dir / "active.json").read_text(encoding="utf-8"))
+            self.assertEqual(active_after["dir"], "")
+
+    def test_network_update_does_not_block_timeline_or_open_and_unchanged_indents_skip_write(self) -> None:
+        import threading
+        import time
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            api = WorkshopAPI(global_dir=tmp_dir / "global", books_dir=tmp_dir / "books", snapshot_delay=0.05)
+            try:
+                boot = api.create_book("", "동시성 테스트", "작가")
+                sid = boot["book"]["parts"][0]["chapters"][0]["scenes"][0]["id"]
+                api.open_scene(sid)
+                api.apply_operation(sid, 0, 0, 0, "테스트 문장")
+                api.set_update_settings("writer/BookWorkshop", True)
+
+                # Unchanged empty indents should NOT rewrite line_indents.json
+                ind_path = Path(boot["book_dir"]) / "line_indents.json"
+                mtime0 = ind_path.stat().st_mtime_ns
+                time.sleep(0.02)
+                api.set_line_indents(sid, [])
+                self.assertEqual(ind_path.stat().st_mtime_ns, mtime0)
+
+                # First non-empty indent updates it; identical rewrite leaves mtime untouched
+                api.set_line_indents(sid, [1])
+                self.assertTrue(ind_path.is_file())
+                mtime1 = ind_path.stat().st_mtime_ns
+                time.sleep(0.02)
+                api.set_line_indents(sid, [1])
+                self.assertEqual(ind_path.stat().st_mtime_ns, mtime1)
+
+                # Slow network check (0.45s) must not block get_scene_timeline or open_scene
+                entered = threading.Event()
+
+                def slow_check(*_a, **_kw):
+                    entered.set()
+                    time.sleep(0.45)
+                    return {"ok": True, "configured": True, "has_update": False, "current_version": "1.0.0"}
+
+                update_res: dict = {}
+                with patch("app.main.check_github_update", side_effect=slow_check):
+                    t_bg = threading.Thread(target=lambda: update_res.update(api.check_app_update()))
+                    t_bg.start()
+                    self.assertTrue(entered.wait(timeout=2.0))
+
+                    t0 = time.perf_counter()
+                    tl = api.get_scene_timeline(sid)
+                    op = api.open_scene(sid)
+                    elapsed = time.perf_counter() - t0
+                    t_bg.join(timeout=2.0)
+
+                self.assertTrue(tl["ok"])
+                self.assertEqual(tl["steps"], [])
+                self.assertTrue(op["ok"])
+                self.assertTrue(update_res.get("ok"))
+                self.assertLess(elapsed, 0.25)
+            finally:
+                api.shutdown()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,404 @@
+/* BookWorkshop Lite — Backup, Recovery Drill, Restore & AI-Free Proof View */
+"use strict";
+
+(function () {
+  const BW = window.BW;
+  const { $, escapeHtml, formatNumber, formatRelativeTime, showToast } = BW.util;
+
+  let latestUpdateInfo = null;
+  let promptedVersion = "";
+  let updateInProgress = false;
+
+  function formatBytes(bytes) {
+    const num = Number(bytes || 0);
+    if (!Number.isFinite(num) || num <= 0) return "";
+    if (num < 1024) return `${num} B`;
+    if (num < 1024 * 1024) return `${Math.max(1, Math.round(num / 1024))} KB`;
+    return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function setUpdateModalBusy(busy, progressText = "") {
+    updateInProgress = Boolean(busy);
+    const nowBtn = $("updateNowBtn");
+    const laterBtn = $("updateLaterBtn");
+    const closeBtn = $("closeUpdatePromptModalBtn");
+    const installBtn = $("installUpdateBtn");
+    const progEl = $("updateModalProgress");
+    if (nowBtn) {
+      nowBtn.disabled = updateInProgress;
+      nowBtn.textContent = updateInProgress ? "업데이트 적용 중…" : "지금 업데이트";
+    }
+    if (laterBtn) laterBtn.disabled = updateInProgress;
+    if (closeBtn) closeBtn.disabled = updateInProgress;
+    if (installBtn) installBtn.disabled = updateInProgress;
+    if (progEl) {
+      progEl.textContent = progressText || "새 버전을 내려받아 적용하고 있습니다…";
+      progEl.classList.toggle("hidden", !updateInProgress);
+    }
+  }
+
+  function openUpdateModal(info) {
+    if (!info || !info.has_update) return;
+    latestUpdateInfo = info;
+    const modal = $("updatePromptModal");
+    if (!modal) return;
+    const summaryEl = $("updateModalSummary");
+    const notesEl = $("updateModalNotes");
+    const sizeTxt = formatBytes(info.asset_size);
+    const kindTxt = info.update_type === "bundle" ? "경량 코드 업데이트" : "실행 파일 전체 업데이트";
+    const metaParts = [kindTxt];
+    if (sizeTxt) metaParts.push(`약 ${sizeTxt}`);
+
+    if (summaryEl) {
+      summaryEl.innerHTML =
+        `<strong>새 버전 v${escapeHtml(info.latest_version)}</strong>이 있습니다. 지금 업데이트할까요?<br>` +
+        `<span style="font-size:12.5px; color:var(--muted);">현재 v${escapeHtml(info.current_version)} · ${escapeHtml(metaParts.join(" · "))}</span>`;
+    }
+    const notes = String(info.release_notes || "").trim();
+    if (notesEl) {
+      notesEl.textContent = notes;
+      notesEl.classList.toggle("hidden", !notes);
+    }
+    setUpdateModalBusy(false);
+    modal.classList.remove("hidden");
+  }
+
+  function closeUpdateModal() {
+    if (updateInProgress) return;
+    $("updatePromptModal")?.classList.add("hidden");
+  }
+
+  async function runInstallUpdate({ fromModal = false } = {}) {
+    if (updateInProgress) return;
+    const info = latestUpdateInfo;
+    const isBundle = info?.update_type === "bundle";
+    const prepMsg = isBundle
+      ? "경량 코드 번들을 내려받아 검증·적용하고 있습니다…"
+      : "새 실행 파일을 내려받아 준비하고 있습니다…";
+    if (!fromModal && $("updatePromptModal")) {
+      $("updatePromptModal").classList.remove("hidden");
+    }
+    setUpdateModalBusy(true, prepMsg);
+    try {
+      if (BW.editor?.flushCurrent) {
+        await BW.editor.flushCurrent();
+      }
+      const res = await BW.api.callApi("install_app_update");
+      if (!res || !res.ok) {
+        setUpdateModalBusy(false);
+        return showToast(res?.error || "업데이트 설치 실패", "error");
+      }
+      if (res.dev_mode) {
+        setUpdateModalBusy(false);
+        closeUpdateModal();
+        showToast(res.message || "개발 모드 스테이징 완료", "info");
+      } else {
+        setUpdateModalBusy(true, "업데이트 적용을 위해 잠시 후 앱을 다시 엽니다…");
+        showToast("업데이트 적용을 위해 잠시 후 재실행됩니다.", "success");
+      }
+    } catch (err) {
+      setUpdateModalBusy(false);
+      showToast(`업데이트 설치 실패: ${err && err.message ? err.message : err}`, "error");
+    }
+  }
+
+  function renderStatus(res) {
+    const statusBox = $("gdriveStatusLine");
+    const loginBtn = $("gdriveLoginBtn");
+    const logoutBtn = $("gdriveLogoutBtn");
+    const reconnectBtn = $("reconnectGdriveBtn");
+    const clientDetails = $("gdriveClientDetails");
+    const historyBox = $("backupHistoryList");
+    if (!res || !res.ok) {
+      if (statusBox) statusBox.textContent = res?.error || "백업 상태를 읽을 수 없습니다.";
+      return;
+    }
+    const st = res.status || {};
+    const cfg = res.settings || {};
+
+    if (statusBox) {
+      if (!st.oauth_configured) {
+        statusBox.innerHTML = '<span style="color:var(--warn);">Google OAuth 클라이언트 미설정</span> — 아래 <code>client_secret.json 불러오기</code>로 1회 등록하면 바로 Google 로그인을 쓸 수 있습니다.';
+        if (clientDetails) clientDetails.open = true;
+      } else if (!st.signed_in) {
+        statusBox.innerHTML = '<span style="color:var(--warn);">Google 계정 로그인 필요</span> — 위 <strong>🔑 Google로 로그인</strong> 버튼을 눌러 Drive 권한을 연결하세요.';
+      } else if (st.auth_expired) {
+        statusBox.innerHTML = '<span style="color:var(--danger);">Google Drive 인증이 만료되었습니다.</span> 재로그인 버튼으로 1클릭 갱신하세요.';
+      } else {
+        const who = st.email ? ` (${escapeHtml(st.email)})` : "";
+        const pubTag = st.public_pc_mode ? ' · <span style="color:var(--warn);">공용 PC 모드</span>' : "";
+        const lastTxt = st.last_backup
+          ? `마지막 백업: ${escapeHtml(formatRelativeTime(st.last_backup.timestamp))} (${escapeHtml(st.last_backup.db_filename)})`
+          : "아직 클라우드 백업 기록 없음";
+        statusBox.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ Google Drive 연결됨${who}</span>${pubTag} · 폴더: <code>${escapeHtml(st.remote_target)}</code> · ${lastTxt}`;
+      }
+    }
+
+    loginBtn?.classList.toggle("hidden", Boolean(st.signed_in) && !st.auth_expired);
+    logoutBtn?.classList.toggle("hidden", !st.signed_in);
+    reconnectBtn?.classList.toggle("hidden", !st.auth_expired);
+    if ($("gdrivePublicPcChk") && st.signed_in) {
+      $("gdrivePublicPcChk").checked = Boolean(st.public_pc_mode);
+    }
+
+    if ($("backupRemoteInput")) $("backupRemoteInput").value = cfg.backup_remote || "BookWorkshop_Backup";
+    if ($("backupAutoCloseChk")) $("backupAutoCloseChk").checked = cfg.auto_backup_on_close !== false;
+    if ($("backupIntervalInput")) $("backupIntervalInput").value = cfg.auto_backup_interval_min ?? 15;
+    if ($("backupLibrarySyncChk")) $("backupLibrarySyncChk").checked = Boolean(cfg.sync_library_enabled);
+    if ($("tsaEnabledToggle")) $("tsaEnabledToggle").checked = cfg.tsa_enabled !== false;
+
+    if (historyBox) {
+      const hist = st.history || [];
+      historyBox.innerHTML = hist.length
+        ? hist
+            .map((h) => {
+              const receiptTxt = h.server_receipt?.db_mod_time
+                ? `구글 서버 기록 시각: ${escapeHtml(h.server_receipt.db_mod_time.slice(0, 19).replace("T", " "))}`
+                : "업로드 완료";
+              return `
+                <div class="proof-row">
+                  <div>
+                    <strong>${escapeHtml(h.date)}</strong> (${escapeHtml(h.reason)}) · ${escapeHtml(h.db_filename)}
+                    <div style="font-size:11.5px; color:var(--faint);">${receiptTxt} · 저널 ${formatNumber(h.total_journal_rows)}건</div>
+                  </div>
+                  <span style="font-size:12px; color:var(--green); font-weight:700;">✓ 완료</span>
+                </div>
+              `;
+            })
+            .join("")
+        : '<div style="font-size:13px; color:var(--muted);">아직 Google Drive 백업 기록이 없습니다.</div>';
+    }
+  }
+
+  async function checkForUpdates(silent = false) {
+    const line = $("updateStatusLine");
+    const installBtn = $("installUpdateBtn");
+    if (!silent && line) line.textContent = "GitHub Releases에서 최신 버전을 확인하는 중…";
+    const res = await BW.api.callApi("check_app_update");
+    if (!res.ok) {
+      if (!silent && line) line.innerHTML = `<span style="color:var(--danger);">${escapeHtml(res.error || "확인 실패")}</span>`;
+      return res;
+    }
+    if (!res.configured) {
+      if (line) line.textContent = "GitHub 저장소가 아직 입력되지 않았습니다.";
+      installBtn?.classList.add("hidden");
+      return res;
+    }
+    if (res.has_update) {
+      latestUpdateInfo = res;
+      installBtn?.classList.remove("hidden");
+      const sizeTxt = formatBytes(res.asset_size);
+      const sizeBadge = sizeTxt ? ` · ${escapeHtml(sizeTxt)}` : "";
+      if (line) {
+        line.innerHTML = `<span style="color:var(--green); font-weight:700;">새 버전 v${escapeHtml(res.latest_version)} 출시됨</span> (현재 v${escapeHtml(res.current_version)}${sizeBadge})`;
+      }
+      if (!silent || promptedVersion !== res.latest_version) {
+        promptedVersion = String(res.latest_version || "");
+        openUpdateModal(res);
+      }
+    } else {
+      latestUpdateInfo = null;
+      installBtn?.classList.add("hidden");
+      if (!silent && line) {
+        line.innerHTML = `<span style="color:var(--green);">최신 버전(v${escapeHtml(res.current_version)})을 사용 중입니다.</span>`;
+      }
+    }
+    return res;
+  }
+
+  async function refresh() {
+    if ($("appVersionBadge")) {
+      $("appVersionBadge").textContent = `v${BW.state.appVersion || "1.0.0"}`;
+    }
+    if ($("githubRepoInput")) {
+      $("githubRepoInput").value = BW.state.appState?.github_repo || "";
+    }
+    if ($("autoUpdateCheckChk")) {
+      $("autoUpdateCheckChk").checked = BW.state.appState?.auto_check_updates !== false;
+    }
+    const res = await BW.api.callApi("get_backup_status");
+    renderStatus(res);
+  }
+
+  function bindBackupEvents() {
+    $("importGdriveClientJsonBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("import_gdrive_client_json", "");
+      if (res.cancelled) return;
+      if (!res.ok) return showToast(res.error || "파일 불러오기 실패", "error");
+      renderStatus(res);
+      showToast("Google OAuth 클라이언트 JSON을 등록했습니다.", "success");
+    });
+
+    $("saveGdriveClientBtn")?.addEventListener("click", async () => {
+      const cid = $("gdriveClientIdInput")?.value.trim() || "";
+      const csec = $("gdriveClientSecretInput")?.value.trim() || "";
+      const res = await BW.api.callApi("save_gdrive_oauth_client", cid, csec);
+      if (!res.ok) return showToast(res.error || "저장 실패", "error");
+      renderStatus(res);
+      showToast("Google OAuth 클라이언트 정보를 저장했습니다.", "success");
+    });
+
+    $("gdriveLoginBtn")?.addEventListener("click", async () => {
+      const btn = $("gdriveLoginBtn");
+      const publicPc = Boolean($("gdrivePublicPcChk")?.checked);
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "브라우저 로그인 대기 중…";
+      }
+      try {
+        const res = await BW.api.callApi("login_gdrive", publicPc);
+        if (!res.ok) return showToast(res.error || "Google 로그인 실패", "error");
+        renderStatus(res);
+        showToast(
+          publicPc
+            ? "공용 PC 모드로 로그인했습니다 (앱 종료 시 자동 로그아웃)."
+            : "Google Drive 계정이 연결되었습니다.",
+          "success"
+        );
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "🔑 Google로 로그인";
+        }
+      }
+    });
+
+    $("gdriveLogoutBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("logout_gdrive");
+      if (!res.ok) return showToast(res.error || "로그아웃 실패", "error");
+      renderStatus(res);
+      showToast("Google 계정 로그아웃 완료", "info");
+    });
+
+    $("saveBackupSettingsBtn")?.addEventListener("click", async () => {
+      const payload = {
+        backup_remote: $("backupRemoteInput").value.trim(),
+        auto_backup_on_close: $("backupAutoCloseChk").checked,
+        auto_backup_interval_min: Number($("backupIntervalInput").value || 0),
+        sync_library_enabled: $("backupLibrarySyncChk").checked,
+        tsa_enabled: $("tsaEnabledToggle").checked,
+      };
+      const res = await BW.api.callApi("set_backup_settings", payload);
+      if (!res.ok) return showToast(res.error, "error");
+      renderStatus(res);
+      showToast("백업 및 시간 도장 설정을 저장했습니다.", "success");
+    });
+
+    $("runGdriveBackupBtn")?.addEventListener("click", async () => {
+      const btn = $("runGdriveBackupBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Google Drive 백업 중…";
+      }
+      try {
+        await BW.editor.flushCurrent();
+        const res = await BW.api.callApi("run_gdrive_backup", "manual");
+        if (!res.ok) {
+          showToast(res.error || "백업 실패", "error");
+        } else {
+          showToast("Google Drive 이원화 백업이 완료되었습니다.", "success");
+        }
+        await refresh();
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "☁️ 지금 Google Drive 백업";
+        }
+      }
+    });
+
+    $("reconnectGdriveBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("reconnect_gdrive");
+      if (!res.ok) return showToast(res.error, "error");
+      renderStatus(res);
+      showToast("Google Drive 계정을 다시 연결했습니다.", "success");
+    });
+
+    $("runRecoveryDrillBtn")?.addEventListener("click", async () => {
+      const btn = $("runRecoveryDrillBtn");
+      const out = $("drillResultLine");
+      if (btn) btn.disabled = true;
+      if (out) out.textContent = "클라우드 백업을 임시 폴더로 내려받아 무결성을 검증 중입니다…";
+      try {
+        const res = await BW.api.callApi("run_recovery_drill");
+        if (!res.ok) {
+          if (out) out.innerHTML = `<span style="color:var(--danger);">✗ 점검 실패: ${escapeHtml(res.error || (res.errors || []).join(", "))}</span>`;
+          return showToast(res.error || "복구 점검 실패", "error");
+        }
+        if (out) {
+          out.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 복구 점검 통과!</span> 최신 DB(${escapeHtml(res.latest_db)}) · 일별(${escapeHtml(res.latest_daily)}) · 씬 ${res.verified_scenes}개 해시 일치`;
+        }
+        showToast("Google Drive 백업 무결성 점검을 통과했습니다.", "success");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    $("pullRemoteSyncBtn")?.addEventListener("click", async () => {
+      if (!BW.state.hasBook) return showToast("먼저 책 공방을 여세요.", "error");
+      const ok = await BW.ui.confirmDialog({
+        title: "최신 백업 이어받기",
+        message: "Google Drive의 최신 백업을 현재 책 폴더에 반영하시겠습니까?\n(현재 로컬 원고는 숨김 폴더에 안전 백업된 뒤 교체됩니다)",
+        confirmText: "이어받기",
+      });
+      if (!ok) return;
+      await BW.editor.flushCurrent();
+      const res = await BW.api.callApi("pull_remote_into_current");
+      if (!res.ok) return showToast(res.error || "이어받기 실패", "error");
+      await BW.app?.applyBootstrapPayload?.(res);
+      showToast("Google Drive 최신 작업본을 불러왔습니다.", "success");
+    });
+
+    $("saveUpdateSettingsBtn")?.addEventListener("click", async () => {
+      const repo = $("githubRepoInput")?.value.trim() || "";
+      const autoChk = Boolean($("autoUpdateCheckChk")?.checked);
+      const res = await BW.api.callApi("set_update_settings", repo, autoChk);
+      if (!res.ok) return showToast(res.error || "업데이트 설정 저장 실패", "error");
+      if (BW.state.appState) {
+        BW.state.appState.github_repo = res.github_repo;
+        BW.state.appState.auto_check_updates = res.auto_check_updates;
+      }
+      if ($("githubRepoInput")) $("githubRepoInput").value = res.github_repo || "";
+      showToast("업데이트 설정을 저장했습니다.", "success");
+    });
+
+    $("checkUpdateBtn")?.addEventListener("click", () => checkForUpdates(false));
+
+    $("installUpdateBtn")?.addEventListener("click", () => {
+      if (latestUpdateInfo && latestUpdateInfo.has_update) {
+        openUpdateModal(latestUpdateInfo);
+      } else {
+        checkForUpdates(false);
+      }
+    });
+
+    $("closeUpdatePromptModalBtn")?.addEventListener("click", closeUpdateModal);
+    $("updateLaterBtn")?.addEventListener("click", closeUpdateModal);
+    $("updateNowBtn")?.addEventListener("click", () => runInstallUpdate({ fromModal: true }));
+
+    $("restoreFromGdriveBtn")?.addEventListener("click", async () => {
+      const pick = await BW.api.callApi("pick_book_folder");
+      if (!pick.ok || !pick.path) return;
+      const ok = await BW.ui.confirmDialog({
+        title: "Google Drive 백업 복원",
+        message: `선택한 폴더에 Google Drive 최신 백업을 복원하시겠습니까?\n대상: ${pick.path}`,
+        confirmText: "복원 시작",
+      });
+      if (!ok) return;
+      const res = await BW.api.callApi("restore_backup_to_folder", pick.path);
+      if (!res.ok) return showToast(res.error || "복원 실패", "error");
+      showToast("복원이 완료되었습니다! 복원된 책 공방을 엽니다.", "success");
+      const opened = await BW.api.callApi("open_book", res.target_dir);
+      if (opened.ok && BW.app?.applyBootstrapPayload) {
+        await BW.app.applyBootstrapPayload(opened);
+        BW.app.switchView("write");
+      }
+    });
+  }
+
+  BW.backup = {
+    refresh,
+    checkForUpdates,
+    bindBackupEvents,
+  };
+})();
