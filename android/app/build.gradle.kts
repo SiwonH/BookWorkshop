@@ -49,8 +49,8 @@ android {
         applicationId = "com.bookworkshop.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.2-android-ui2"
+        versionCode = 3
+        versionName = "1.0.2-android-ui3"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

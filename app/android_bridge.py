@@ -56,9 +56,18 @@ def init_android_backend(
         global_dir.mkdir(parents=True, exist_ok=True)
         books_dir.mkdir(parents=True, exist_ok=True)
 
-        opener_fn = browser_opener
-        if opener_fn is not None and not callable(opener_fn) and hasattr(opener_fn, "open"):
-            opener_fn = opener_fn.open
+        # Chaquopy exposes __call__ on every Java/Kotlin object proxy even when
+        # it implements no functional interface, so prefer an explicit .open() method
+        # over checking callable(browser_opener) first.
+        opener_fn = None
+        if browser_opener is not None:
+            open_method = getattr(browser_opener, "open", None)
+            if callable(open_method):
+                def _open_url(url: str, _m: Any = open_method) -> bool:
+                    return bool(_m(str(url)))
+                opener_fn = _open_url
+            elif callable(browser_opener):
+                opener_fn = browser_opener
 
         api = WorkshopAPI(
             global_dir=global_dir,

@@ -37,6 +37,15 @@ class FakeBrowserOpener:
         self.urls.append(url)
         return True
 
+class FakeChaquopyBrowserOpener:
+    def __init__(self):
+        self.urls = []
+    def __call__(self, *args, **kwargs):
+        raise TypeError("MainActivity$AndroidBrowserOpener is not callable because it implements no functional interfaces")
+    def open(self, url):
+        self.urls.append(url)
+        return True
+
 opener = FakeBrowserOpener()
 with tempfile.TemporaryDirectory() as tmp:
     init = json.loads(android_bridge.init_android_backend(tmp, opener))
@@ -93,12 +102,15 @@ with tempfile.TemporaryDirectory() as tmp:
     sh = json.loads(android_bridge.shutdown_android_backend())
     assert sh["ok"] is True, sh
 
-# Test Method A bundled OAuth secret injection into Android backend
+# Test Method A bundled OAuth secret injection & Chaquopy-style callable proxy with .open()
+chaq_opener = FakeChaquopyBrowserOpener()
 fake_secret = json.dumps({"installed": {"client_id": "demo-client-id.apps.googleusercontent.com", "client_secret": "demo-secret"}})
 with tempfile.TemporaryDirectory() as tmp2:
-    init2 = json.loads(android_bridge.init_android_backend(tmp2, opener, fake_secret))
+    init2 = json.loads(android_bridge.init_android_backend(tmp2, chaq_opener, fake_secret))
     assert init2["ok"] is True, init2
     assert init2["oauth_configured"] is True, init2
+    assert android_bridge._API_INSTANCE.gdrive_client._browser_opener("https://example.com/auth") is True
+    assert chaq_opener.urls == ["https://example.com/auth"], chaq_opener.urls
     boot2 = json.loads(android_bridge.dispatch_api("get_bootstrap", "[]"))
     assert boot2["gdrive_status"]["oauth_configured"] is True, boot2
     assert boot2["gdrive_status"]["signed_in"] is False, boot2
