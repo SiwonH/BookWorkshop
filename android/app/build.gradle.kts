@@ -82,6 +82,14 @@ tasks.named("preBuild") {
     dependsOn(syncBookWorkshopPython, syncBookWorkshopWebAssets)
 }
 
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }.configureEach {
+    dependsOn(syncBookWorkshopPython)
+}
+
+tasks.matching { (it.name.startsWith("merge") || it.name.startsWith("generate")) && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(syncBookWorkshopWebAssets)
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
