@@ -1277,8 +1277,7 @@ body.platform-android {
 }
 body.platform-android .desktop-only,
 body.platform-android #gdrivePublicPcLabel,
-body.platform-android #startupPublicPcLabel,
-body.platform-android #desktopUpdateCard {
+body.platform-android #startupPublicPcLabel {
   display: none !important;
 }
 body.platform-android #pubDocxLabel {

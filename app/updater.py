@@ -22,9 +22,17 @@ from app.book_manager import atomic_write_json, default_global_dir, now_iso
 
 BUNDLE_ASSET_NAME = "app_bundle.zip"
 EXE_ASSET_NAME = "BookWorkshop.exe"
+APK_ASSET_NAME = "BookWorkshop-android-debug.apk"
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _VER_NUM_RE = re.compile(r"\d+")
+_ANDROID_MIN_CODE_RE = re.compile(r"android_min_code\s*[:=]\s*(\d+)", re.IGNORECASE)
+
+
+def parse_required_android_code(release_notes: str) -> int:
+    """Parse 'android_min_code: N' marker from release notes; returns 0 if absent."""
+    match = _ANDROID_MIN_CODE_RE.search(str(release_notes or ""))
+    return int(match.group(1)) if match else 0
 
 
 def default_bundles_dir(global_dir: Path | None = None) -> Path:
@@ -113,11 +121,14 @@ def check_github_update(
     *,
     asset_name: str = EXE_ASSET_NAME,
     bundle_asset_name: str = BUNDLE_ASSET_NAME,
+    apk_asset_name: str = APK_ASSET_NAME,
+    platform: str = "desktop",
+    android_version_code: int = 0,
     prefer_bundle: bool = True,
     timeout: float = 8.0,
     fetcher: Callable[[str, float], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Check GitHub Releases /latest over pure HTTPS and report whether a bundle or EXE update is available."""
+    """Check GitHub Releases /latest over pure HTTPS and choose bundle, EXE, or Android APK update."""
     try:
         norm_repo = normalize_github_repo(repo)
     except ValueError as exc:
@@ -163,6 +174,7 @@ def check_github_update(
         }
 
     tag = str(rel.get("tag_name") or rel.get("name") or "").strip()
+    release_body = str(rel.get("body") or "")[:1500]
     assets = rel.get("assets") if isinstance(rel.get("assets"), list) else []
 
     bundle_chosen: dict[str, Any] | None = None
@@ -182,31 +194,72 @@ def check_github_update(
                 exe_chosen = a
                 break
 
-    if prefer_bundle and bundle_chosen is not None:
-        chosen = bundle_chosen
-        update_type = "bundle"
-    elif exe_chosen is not None:
-        chosen = exe_chosen
-        update_type = "exe"
-    elif bundle_chosen is not None:
-        chosen = bundle_chosen
-        update_type = "bundle"
-    else:
-        chosen = None
-        update_type = "exe"
+    apk_chosen: dict[str, Any] | None = None
+    for a in assets:
+        if isinstance(a, dict) and str(a.get("name") or "") == apk_asset_name:
+            apk_chosen = a
+            break
+    if apk_chosen is None:
+        for a in assets:
+            if isinstance(a, dict) and str(a.get("name") or "").lower().endswith(".apk"):
+                apk_chosen = a
+                break
 
+    required_android_code = parse_required_android_code(release_body)
+    cur_android_code = int(android_version_code or 0)
     newer = bool(tag) and is_newer_version(tag, current_version)
+
+    if str(platform or "desktop").lower() == "android":
+        needs_native_apk = bool(
+            required_android_code > 0 and cur_android_code > 0 and required_android_code > cur_android_code
+        )
+        if needs_native_apk:
+            if apk_chosen is not None:
+                chosen = apk_chosen
+                update_type = "apk"
+                has_update = True
+            else:
+                chosen = None
+                update_type = ""
+                has_update = False
+        elif prefer_bundle and bundle_chosen is not None:
+            chosen = bundle_chosen
+            update_type = "bundle"
+            has_update = newer
+        elif apk_chosen is not None:
+            chosen = apk_chosen
+            update_type = "apk"
+            has_update = newer
+        else:
+            chosen = None
+            update_type = ""
+            has_update = False
+    else:
+        if prefer_bundle and bundle_chosen is not None:
+            chosen = bundle_chosen
+            update_type = "bundle"
+        elif exe_chosen is not None:
+            chosen = exe_chosen
+            update_type = "exe"
+        elif bundle_chosen is not None:
+            chosen = bundle_chosen
+            update_type = "bundle"
+        else:
+            chosen = None
+            update_type = "exe"
+        has_update = newer and chosen is not None
+
     return {
         "ok": True,
         "configured": True,
         "repo": norm_repo,
-        "has_update": newer and chosen is not None,
+        "has_update": has_update,
         "version_is_newer": newer,
         "current_version": current_version,
         "latest_version": tag.lstrip("vV"),
         "tag_name": tag,
         "release_url": str(rel.get("html_url") or ""),
-        "release_notes": str(rel.get("body") or "")[:1500],
+        "release_notes": release_body,
         "update_type": update_type if chosen is not None else "",
         "asset_name": str(chosen.get("name") or "") if chosen else "",
         "asset_size": int(chosen.get("size") or 0) if chosen else 0,
@@ -217,6 +270,11 @@ def check_github_update(
         "exe_asset_name": str(exe_chosen.get("name") or "") if exe_chosen else "",
         "exe_asset_size": int(exe_chosen.get("size") or 0) if exe_chosen else 0,
         "exe_download_url": str(exe_chosen.get("browser_download_url") or "") if exe_chosen else "",
+        "apk_asset_name": str(apk_chosen.get("name") or "") if apk_chosen else "",
+        "apk_asset_size": int(apk_chosen.get("size") or 0) if apk_chosen else 0,
+        "apk_download_url": str(apk_chosen.get("browser_download_url") or "") if apk_chosen else "",
+        "required_android_code": required_android_code,
+        "android_version_code": cur_android_code,
         "published_at": str(rel.get("published_at") or ""),
     }
 
@@ -448,6 +506,43 @@ def download_and_stage_update(
         }
     finally:
         staged_tmp.unlink(missing_ok=True)
+
+
+def download_and_stage_apk(
+    download_url: str,
+    target_apk: Path,
+    *,
+    timeout: float = 180.0,
+    min_size: int = 1024 * 1024,
+    downloader: Callable[[str, Path, float], int] | None = None,
+) -> dict[str, Any]:
+    """Download an Android APK into target_apk via .part file and validate ZIP/AndroidManifest.xml."""
+    clean_url = str(download_url or "").strip()
+    if not clean_url.lower().startswith("https://"):
+        raise ValueError("안전한 HTTPS 다운로드 URL이 필요합니다.")
+    dest = Path(target_apk).resolve()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part_path = dest.with_name(f"{dest.name}.part")
+    fn = downloader or _default_binary_downloader
+    try:
+        fn(clean_url, part_path, timeout)
+        if not part_path.is_file() or part_path.stat().st_size < int(min_size):
+            raise RuntimeError("다운로드된 APK 파일 크기가 비정상적으로 작습니다.")
+        if not zipfile.is_zipfile(part_path):
+            raise RuntimeError("올바른 APK(ZIP) 파일이 아닙니다.")
+        with zipfile.ZipFile(part_path, "r") as zf:
+            if "AndroidManifest.xml" not in zf.namelist():
+                raise RuntimeError("APK 내부에 AndroidManifest.xml이 없습니다.")
+        os.replace(part_path, dest)
+        return {
+            "ok": True,
+            "update_type": "apk",
+            "apk_path": str(dest),
+            "size": dest.stat().st_size,
+            "needs_install": True,
+        }
+    finally:
+        part_path.unlink(missing_ok=True)
 
 
 def _ps_single_quote(value: str) -> str:

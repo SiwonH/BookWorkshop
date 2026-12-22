@@ -5,9 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -24,6 +27,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -31,6 +35,8 @@ import androidx.webkit.WebViewAssetLoader
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import org.json.JSONObject
+import java.io.File
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -45,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusTextView: TextView
     private var webView: WebView? = null
     private var bridgeModule: PyObject? = null
+    private var activeWebDir: File? = null
     private var lastImeVisible: Boolean = false
 
     private lateinit var backCallback: OnBackPressedCallback
@@ -54,6 +61,64 @@ class MainActivity : AppCompatActivity() {
             if (url.isBlank()) return false
             mainHandler.post { openExternalUrl(url) }
             return true
+        }
+    }
+
+    inner class AndroidAppUpdater {
+        fun restartApp(): Boolean {
+            mainHandler.postDelayed({
+                try {
+                    val intent = packageManager.getLaunchIntentForPackage(packageName)
+                    if (intent != null) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        startActivity(intent)
+                    }
+                    finishAffinity()
+                } catch (_: Exception) {
+                }
+                Process.killProcess(Process.myPid())
+            }, 280L)
+            return true
+        }
+
+        fun installApk(apkPath: String): String {
+            val apkFile = File(apkPath)
+            if (!apkFile.isFile) return "missing_file"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                mainHandler.post {
+                    try {
+                        val settingsIntent = Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName"),
+                        ).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(settingsIntent)
+                    } catch (_: Exception) {
+                    }
+                }
+                return "needs_permission"
+            }
+            return try {
+                val apkUri = FileProvider.getUriForFile(
+                    this@MainActivity,
+                    "${packageName}.fileprovider",
+                    apkFile,
+                )
+                mainHandler.post {
+                    try {
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(apkUri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(installIntent)
+                    } catch (_: Exception) {
+                    }
+                }
+                "launched"
+            } catch (exc: Exception) {
+                "error:${exc.message ?: exc}"
+            }
         }
     }
 
@@ -209,6 +274,132 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun parseVersionNums(ver: String): List<Int> {
+        val nums = Regex("""\d+""").findAll(ver).map { it.value.toIntOrNull() ?: 0 }.toList()
+        return if (nums.isNotEmpty()) nums else listOf(0)
+    }
+
+    private fun isVersionGte(candidate: String, baseline: String): Boolean {
+        val a = parseVersionNums(candidate)
+        val b = parseVersionNums(baseline)
+        val width = maxOf(a.size, b.size)
+        for (i in 0 until width) {
+            val av = if (i < a.size) a[i] else 0
+            val bv = if (i < b.size) b[i] else 0
+            if (av != bv) return av > bv
+        }
+        return true
+    }
+
+    private fun readBundleAppVersion(bundleRoot: File): String {
+        val initFile = File(bundleRoot, "app/__init__.py")
+        if (!initFile.isFile) return "0.0.0"
+        return try {
+            val text = initFile.readText(Charsets.UTF_8)
+            val m = Regex("""APP_VERSION\s*=\s*["']([^"']+)["']""").find(text)
+            m?.groupValues?.get(1)?.trim() ?: "0.0.0"
+        } catch (_: Exception) {
+            "0.0.0"
+        }
+    }
+
+    private fun isValidBundleDir(bundleRoot: File): Boolean {
+        val appDir = File(bundleRoot, "app")
+        return File(appDir, "__init__.py").isFile &&
+            File(appDir, "main.py").isFile &&
+            File(appDir, "android_bridge.py").isFile &&
+            File(appDir, "web/index.html").isFile
+    }
+
+    private fun resolveBundleCandidates(): List<Pair<String, File?>> {
+        val bundlesDir = File(filesDir, "global/bundles").canonicalFile
+        val activeFile = File(bundlesDir, "active.json")
+        val bundledVer = BuildConfig.BUNDLED_APP_VERSION
+        val result = mutableListOf<Pair<String, File?>>()
+        val seen = mutableSetOf<String>()
+        if (activeFile.isFile) {
+            try {
+                val obj = JSONObject(activeFile.readText(Charsets.UTF_8))
+                for ((kind, key) in listOf("active" to "dir", "previous" to "previous_dir")) {
+                    val sub = obj.optString(key, "").trim()
+                    if (sub.isEmpty()) continue
+                    val cand = File(bundlesDir, sub).canonicalFile
+                    if (!cand.path.startsWith(bundlesDir.path + File.separator)) continue
+                    if (cand.path in seen || !isValidBundleDir(cand)) continue
+                    if (isVersionGte(readBundleAppVersion(cand), bundledVer)) {
+                        result.add(kind to cand)
+                        seen.add(cand.path)
+                    }
+                }
+            } catch (_: Exception) {
+            }
+        }
+        result.add("bundled" to null)
+        return result
+    }
+
+    private fun disableBrokenBundle(failedKind: String, failedDir: File) {
+        val bundlesDir = File(filesDir, "global/bundles")
+        val activeFile = File(bundlesDir, "active.json")
+        if (!activeFile.isFile) return
+        val bundledVer = BuildConfig.BUNDLED_APP_VERSION
+        try {
+            val obj = JSONObject(activeFile.readText(Charsets.UTF_8))
+            if (failedKind == "active" && obj.optString("dir", "") == failedDir.name) {
+                val prevName = obj.optString("previous_dir", "").trim()
+                val prevDir = File(bundlesDir, prevName)
+                if (
+                    prevName.isNotEmpty() &&
+                    prevName != failedDir.name &&
+                    isValidBundleDir(prevDir) &&
+                    isVersionGte(readBundleAppVersion(prevDir), bundledVer)
+                ) {
+                    obj.put("dir", prevName)
+                    obj.put("version", readBundleAppVersion(prevDir))
+                    obj.put("previous_dir", "")
+                } else {
+                    obj.put("dir", "")
+                    obj.put("version", "")
+                }
+                activeFile.writeText(obj.toString(2) + "\n", Charsets.UTF_8)
+            } else if (failedKind == "previous" && obj.optString("previous_dir", "") == failedDir.name) {
+                obj.put("previous_dir", "")
+                activeFile.writeText(obj.toString(2) + "\n", Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun purgeAppModulesInPython(py: Python) {
+        val sys = py.getModule("sys")
+        val modules = sys.get("modules") ?: return
+        val keys = py.builtins.callAttr("list", modules.callAttr("keys")).asList()
+        for (k in keys) {
+            val name = k.toString()
+            if (name == "app" || name.startsWith("app.")) {
+                modules.callAttr("pop", name, null)
+            }
+        }
+        py.getModule("importlib").callAttr("invalidate_caches")
+    }
+
+    private fun setPythonCandidatePath(py: Python, candDir: File?, allCandidatePaths: Set<String>) {
+        val sysPath = py.getModule("sys").get("path") ?: return
+        val current = py.builtins.callAttr("list", sysPath).asList()
+        for (item in current) {
+            val s = item.toString()
+            if (s in allCandidatePaths) {
+                try {
+                    sysPath.callAttr("remove", s)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (candDir != null) {
+            sysPath.callAttr("insert", 0, candDir.absolutePath)
+        }
+    }
+
     private fun bootPythonBackend() {
         workerExecutor.execute {
             try {
@@ -216,10 +407,42 @@ class MainActivity : AppCompatActivity() {
                     Python.start(AndroidPlatform(this))
                 }
                 val py = Python.getInstance()
-                val mod = py.getModule("app.android_bridge")
                 val bundledSecret = readOptionalOAuthAsset()
-                mod.callAttr("init_android_backend", filesDir.absolutePath, AndroidBrowserOpener(), bundledSecret)
-                bridgeModule = mod
+                val candidates = resolveBundleCandidates()
+                val allCandidatePaths = candidates.mapNotNull { it.second?.absolutePath }.toSet()
+                var lastExc: Exception? = null
+                var loadedMod: PyObject? = null
+                var chosenWebDir: File? = null
+
+                for ((kind, candDir) in candidates) {
+                    try {
+                        setPythonCandidatePath(py, candDir, allCandidatePaths)
+                        purgeAppModulesInPython(py)
+                        val mod = py.getModule("app.android_bridge")
+                        mod.callAttr(
+                            "init_android_backend",
+                            filesDir.absolutePath,
+                            AndroidBrowserOpener(),
+                            bundledSecret,
+                            AndroidAppUpdater(),
+                            BuildConfig.ANDROID_VERSION_CODE,
+                        )
+                        loadedMod = mod
+                        chosenWebDir = candDir?.let { File(it, "app/web") }
+                        break
+                    } catch (exc: Exception) {
+                        lastExc = exc
+                        if (candDir != null) {
+                            disableBrokenBundle(kind, candDir)
+                        }
+                    }
+                }
+
+                if (loadedMod == null) {
+                    throw lastExc ?: IllegalStateException("BookWorkshop 앱 모듈을 불러올 수 없습니다.")
+                }
+                bridgeModule = loadedMod
+                activeWebDir = chosenWebDir
                 mainHandler.post { setupAndShowWebView() }
             } catch (exc: Exception) {
                 mainHandler.post {
@@ -233,7 +456,15 @@ class MainActivity : AppCompatActivity() {
     private fun setupAndShowWebView() {
         if (isFinishing || isDestroyed) return
 
-        val assetLoader = WebViewAssetLoader.Builder()
+        val assetLoaderBuilder = WebViewAssetLoader.Builder()
+        val bundleWeb = activeWebDir
+        if (bundleWeb != null && bundleWeb.isDirectory) {
+            assetLoaderBuilder.addPathHandler(
+                "/assets/web/",
+                WebViewAssetLoader.InternalStoragePathHandler(this, bundleWeb),
+            )
+        }
+        val assetLoader = assetLoaderBuilder
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
@@ -282,6 +513,7 @@ class MainActivity : AppCompatActivity() {
             ),
         )
         loadingView.visibility = View.GONE
+        wv.clearCache(true)
         wv.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
     }
 

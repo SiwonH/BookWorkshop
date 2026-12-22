@@ -62,6 +62,8 @@ FORBIDDEN_FILE_PATTERNS: tuple[str, ...] = (
     "*.db-wal",
     "*.db-shm",
     "*.apk",
+    "*.keystore",
+    "*.jks",
     "*.log",
     "client_secret*",
     "gdrive_oauth_client.json",

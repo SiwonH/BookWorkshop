@@ -61,6 +61,7 @@ from app.updater import (
     check_github_update,
     default_bundles_dir,
     download_and_install_bundle,
+    download_and_stage_apk,
     download_and_stage_update,
     launch_windows_relaunch,
     launch_windows_self_replace,
@@ -103,11 +104,17 @@ class WorkshopAPI:
         app_mode: str = "normal",
         snapshot_delay: float = 0.6,
         browser_opener: Any = None,
+        android_version_code: int = 0,
+        android_restart_cb: Any = None,
+        android_install_apk_cb: Any = None,
     ) -> None:
         self._lock = threading.RLock()
         self.app_state = AppStateStore(global_dir)
         self.books_dir = (books_dir or default_books_dir()).resolve()
         self.app_mode = str(app_mode or "normal")
+        self.android_version_code = int(android_version_code or 0)
+        self._android_restart_cb = android_restart_cb
+        self._android_install_apk_cb = android_install_apk_cb
         self.gdrive_auth = GDriveAuthStore(self.app_state.global_dir, ephemeral=(self.app_mode == "guest"))
         self.gdrive_client = GDriveClient(self.gdrive_auth, browser_opener=browser_opener)
         if self.app_mode == "test" and not self.app_state.state_path.is_file():
@@ -285,6 +292,7 @@ class WorkshopAPI:
             payload: dict[str, Any] = {
                 "app_version": APP_VERSION,
                 "app_mode": self.app_mode,
+                "android_version_code": self.android_version_code,
                 "default_books_dir": str(self.books_dir),
                 "has_book": has_book,
                 "book_dir": str(self.book_manager.book_dir) if has_book else "",
@@ -1355,10 +1363,13 @@ class WorkshopAPI:
             with self._lock:
                 state = self.app_state.load()
                 repo = str(state.get("github_repo") or "")
-                prefer = self._supports_bundle_updates()
+                is_android = self.app_mode == "android"
+                prefer = True if is_android else self._supports_bundle_updates()
             return check_github_update(
                 repo,
                 APP_VERSION,
+                platform="android" if is_android else "desktop",
+                android_version_code=self.android_version_code if is_android else 0,
                 prefer_bundle=prefer,
             )
         except Exception as exc:
@@ -1386,6 +1397,49 @@ class WorkshopAPI:
                 return info
             if not info.get("has_update") or not info.get("download_url"):
                 return self._err("설치할 수 있는 새 버전이 없습니다.")
+
+            if self.app_mode == "android":
+                if info.get("update_type") == "bundle" and info.get("bundle_download_url"):
+                    installed = download_and_install_bundle(
+                        info["bundle_download_url"],
+                        str(info.get("latest_version") or ""),
+                        default_bundles_dir(self.app_state.global_dir),
+                    )
+                    with self._lock:
+                        self.shutdown(run_close_backup=False)
+                    if self._android_restart_cb is not None:
+                        self._android_restart_cb()
+                        return self._ok(restarting=True, **installed)
+                    return self._ok(
+                        dev_mode=True,
+                        message=f"번들을 설치했습니다 (재시작 콜백 없음): {installed['bundle_dir']}",
+                        **installed,
+                    )
+                if info.get("update_type") == "apk" and info.get("apk_download_url"):
+                    apk_dest = self.app_state.global_dir.parent / "updates" / "BookWorkshop-update.apk"
+                    staged = download_and_stage_apk(info["apk_download_url"], apk_dest)
+                    if self.editor_store is not None:
+                        try:
+                            self.editor_store.flush_all()
+                        except Exception:
+                            pass
+                    if self._android_install_apk_cb is None:
+                        return self._ok(dev_mode=True, **staged)
+                    status = str(self._android_install_apk_cb(staged["apk_path"]) or "")
+                    if status == "needs_permission":
+                        return self._ok(
+                            needs_install_permission=True,
+                            message="안드로이드 설정에서 '이 출처 허용'을 켠 뒤 다시 「지금 업데이트」를 눌러 주세요.",
+                            **staged,
+                        )
+                    if status == "launched":
+                        return self._ok(
+                            apk_installer_launched=True,
+                            message="안드로이드 설치 화면이 열렸습니다. '업데이트'를 눌러 완료하세요.",
+                            **staged,
+                        )
+                    return self._err(f"APK 설치 화면을 열지 못했습니다: {status or '알 수 없는 오류'}")
+                return self._err("적용할 수 있는 안드로이드 업데이트 파일을 찾지 못했습니다.")
 
             if info.get("update_type") == "bundle" and info.get("bundle_download_url"):
                 installed = download_and_install_bundle(

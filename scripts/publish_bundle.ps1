@@ -1,7 +1,9 @@
 ﻿param(
     [string]$Repo = "SiwonH/BookWorkshop",
     [switch]$SkipTests,
-    [string]$Notes = ""
+    [string]$Notes = "",
+    [string]$ApkPath = "",
+    [int]$MinAndroidCode = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,19 +47,36 @@ if ($Repo.Trim()) {
     $repoArgs = @("-R", $Repo.Trim())
 }
 
-Write-Host "`n[3/3] GitHub Releases 업로드 ($Tag): app_bundle.zip" -ForegroundColor Cyan
+$uploadFiles = @($BundlePath)
+if ($ApkPath.Trim()) {
+    if (-not (Test-Path $ApkPath)) {
+        Write-Error "지정한 APK 파일을 찾을 수 없습니다: $ApkPath"
+        exit 1
+    }
+    $uploadFiles += (Resolve-Path $ApkPath).Path
+}
+$effectiveNotes = $Notes.Trim()
+if ($MinAndroidCode -gt 0 -and ($effectiveNotes -notmatch 'android_min_code\s*[:=]')) {
+    $marker = "android_min_code: $MinAndroidCode"
+    $effectiveNotes = if ($effectiveNotes) { "$effectiveNotes`n`n$marker" } else { $marker }
+}
+
+Write-Host "`n[3/3] GitHub Releases 업로드 ($Tag): $($uploadFiles -join ', ')" -ForegroundColor Cyan
 & gh release view $Tag @repoArgs *> $null
 if ($LASTEXITCODE -eq 0) {
-    & gh release upload $Tag $BundlePath --clobber @repoArgs
+    & gh release upload $Tag @uploadFiles --clobber @repoArgs
+    if ($effectiveNotes) {
+        & gh release edit $Tag --notes $effectiveNotes @repoArgs
+    }
 } else {
-    if ($Notes.Trim()) {
-        & gh release create $Tag $BundlePath --title "BookWorkshop $Tag" --notes $Notes @repoArgs
+    if ($effectiveNotes) {
+        & gh release create $Tag @uploadFiles --title "BookWorkshop $Tag" --notes $effectiveNotes @repoArgs
     } else {
-        & gh release create $Tag $BundlePath --title "BookWorkshop $Tag" --generate-notes @repoArgs
+        & gh release create $Tag @uploadFiles --title "BookWorkshop $Tag" --generate-notes @repoArgs
     }
 }
 if ($LASTEXITCODE -ne 0) {
     Write-Error "GitHub Release 번들 업로드에 실패했습니다."
     exit $LASTEXITCODE
 }
-Write-Host "[완료] GitHub Release $Tag 에 app_bundle.zip ($sizeKb KB) 업로드 성공!" -ForegroundColor Green
+Write-Host "[완료] GitHub Release $Tag 업로드 성공 ($sizeKb KB)!" -ForegroundColor Green

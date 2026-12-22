@@ -41,16 +41,34 @@ val prepareAndroidOAuthAsset by tasks.registering {
     }
 }
 
+val sharedAppVersion: String = run {
+    val initFile = rootProject.file("../app/__init__.py")
+    if (initFile.isFile) {
+        val m = Regex("""APP_VERSION\s*=\s*["']([^"']+)["']""").find(initFile.readText(Charsets.UTF_8))
+        m?.groupValues?.get(1)?.trim() ?: "1.0.3"
+    } else {
+        "1.0.3"
+    }
+}
+val androidBuildVersionCode = 4
+
 android {
     namespace = "com.bookworkshop.android"
     compileSdk = 35
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     defaultConfig {
         applicationId = "com.bookworkshop.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2-android-ui3"
+        versionCode = androidBuildVersionCode
+        versionName = sharedAppVersion
+
+        buildConfigField("String", "BUNDLED_APP_VERSION", "\"$sharedAppVersion\"")
+        buildConfigField("int", "ANDROID_VERSION_CODE", "$androidBuildVersionCode")
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

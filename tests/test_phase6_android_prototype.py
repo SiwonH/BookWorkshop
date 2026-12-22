@@ -416,6 +416,7 @@ for (const rel of config.scripts) {
             ANDROID_DIR / "app" / "src" / "main" / "AndroidManifest.xml",
             ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "MainActivity.kt",
             ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "network_security_config.xml",
+            ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "file_paths.xml",
             ANDROID_DIR / "app" / "src" / "main" / "res" / "values" / "strings.xml",
             ANDROID_DIR / "app" / "src" / "main" / "res" / "values" / "styles.xml",
             ANDROID_DIR / "app" / "src" / "main" / "res" / "drawable" / "ic_launcher_background.xml",
@@ -437,8 +438,14 @@ for (const rel of config.scripts) {
         self.assertIn("syncBookWorkshopPython", app_gradle)
         self.assertIn("syncBookWorkshopWebAssets", app_gradle)
         self.assertIn("prepareAndroidOAuthAsset", app_gradle)
+        self.assertIn("BUNDLED_APP_VERSION", app_gradle)
+        self.assertIn("ANDROID_VERSION_CODE", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
+
+        manifest_xml = (ANDROID_DIR / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
+        self.assertIn("REQUEST_INSTALL_PACKAGES", manifest_xml)
+        self.assertIn("androidx.core.content.FileProvider", manifest_xml)
 
         main_kt = (
             ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "MainActivity.kt"
@@ -448,14 +455,216 @@ for (const rel of config.scripts) {
         self.assertIn("hideKeyboard", main_kt)
         self.assertIn("setSystemBarColor", main_kt)
         self.assertIn("oauth_client_secret.json", main_kt)
+        self.assertIn("InternalStoragePathHandler", main_kt)
+        self.assertIn("AndroidAppUpdater", main_kt)
+        self.assertIn("BuildConfig.BUNDLED_APP_VERSION", main_kt)
 
         wf_yml = (ROOT_DIR / ".github" / "workflows" / "build-android.yml").read_text(encoding="utf-8")
         self.assertIn("CLIENT_SECRET_JSON", wf_yml)
+        self.assertIn("ANDROID_KEYSTORE_BASE64", wf_yml)
         self.assertIn("OAUTH_ARG", wf_yml)
 
         nsc = (ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "network_security_config.xml").read_text(encoding="utf-8")
         self.assertIn("timestamp.digicert.com", nsc)
         self.assertIn("127.0.0.1", nsc)
+
+    def test_android_hybrid_ab_updater_selection_and_apk_staging(self) -> None:
+        if str(ROOT_DIR) not in sys.path:
+            sys.path.insert(0, str(ROOT_DIR))
+        import zipfile
+        from unittest.mock import patch
+        from app import android_bridge
+        from app.updater import (
+            build_app_bundle_zip,
+            check_github_update,
+            download_and_stage_apk,
+        )
+
+        def make_release(tag: str, body: str, *, with_bundle: bool = True, with_apk: bool = True) -> dict:
+            assets = []
+            if with_bundle:
+                assets.append({
+                    "name": "app_bundle.zip",
+                    "size": 153600,
+                    "browser_download_url": f"https://example.com/{tag}/app_bundle.zip",
+                })
+            if with_apk:
+                assets.append({
+                    "name": "BookWorkshop-android-debug.apk",
+                    "size": 32000000,
+                    "browser_download_url": f"https://example.com/{tag}/BookWorkshop-android-debug.apk",
+                })
+            return {"tag_name": tag, "body": body, "assets": assets}
+
+        # Mode A: no android_min_code -> selects lightweight bundle
+        res_a = check_github_update(
+            "SiwonH/BookWorkshop",
+            "1.0.3",
+            platform="android",
+            android_version_code=4,
+            fetcher=lambda _u, _t: make_release("v1.0.4", "UI 개선"),
+        )
+        self.assertTrue(res_a["ok"] and res_a["has_update"])
+        self.assertEqual(res_a["update_type"], "bundle")
+
+        # Mode A when android_min_code <= current APK versionCode
+        res_a2 = check_github_update(
+            "SiwonH/BookWorkshop",
+            "1.0.3",
+            platform="android",
+            android_version_code=4,
+            fetcher=lambda _u, _t: make_release("v1.0.4", "android_min_code: 4"),
+        )
+        self.assertTrue(res_a2["has_update"])
+        self.assertEqual(res_a2["update_type"], "bundle")
+
+        # Mode B: android_min_code > current APK versionCode -> auto-switches to APK even on same version tag
+        res_b = check_github_update(
+            "SiwonH/BookWorkshop",
+            "1.0.3",
+            platform="android",
+            android_version_code=4,
+            fetcher=lambda _u, _t: make_release("v1.0.3", "네이티브 수정\nandroid_min_code: 5"),
+        )
+        self.assertTrue(res_b["has_update"])
+        self.assertEqual(res_b["update_type"], "apk")
+        self.assertEqual(res_b["required_android_code"], 5)
+
+        # Incompatible bundle guard: required code higher, but APK asset missing -> refuse broken bundle
+        res_guard = check_github_update(
+            "SiwonH/BookWorkshop",
+            "1.0.3",
+            platform="android",
+            android_version_code=4,
+            fetcher=lambda _u, _t: make_release("v1.0.4", "android_min_code: 5", with_apk=False),
+        )
+        self.assertFalse(res_guard["has_update"])
+
+        # APK-only release fallback
+        res_apk_only = check_github_update(
+            "SiwonH/BookWorkshop",
+            "1.0.3",
+            platform="android",
+            android_version_code=4,
+            fetcher=lambda _u, _t: make_release("v1.0.4", "", with_bundle=False, with_apk=True),
+        )
+        self.assertTrue(res_apk_only["has_update"])
+        self.assertEqual(res_apk_only["update_type"], "apk")
+
+        # download_and_stage_apk validation
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            valid_apk_src = tmp_dir / "src_valid.apk"
+            with zipfile.ZipFile(valid_apk_src, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"manifest")
+                zf.writestr("classes.dex", b"0" * 4096)
+
+            out_apk = tmp_dir / "updates" / "out.apk"
+            staged = download_and_stage_apk(
+                "https://example.com/app.apk",
+                out_apk,
+                min_size=100,
+                downloader=lambda _u, dest, _t: dest.write_bytes(valid_apk_src.read_bytes()),
+            )
+            self.assertTrue(staged["ok"] and out_apk.is_file())
+
+            with self.assertRaises(ValueError):
+                download_and_stage_apk("http://example.com/app.apk", out_apk, min_size=10)
+
+            bad_zip = tmp_dir / "bad.apk"
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("not_manifest.txt", b"x" * 256)
+            with self.assertRaises(RuntimeError):
+                download_and_stage_apk(
+                    "https://example.com/bad.apk",
+                    tmp_dir / "updates" / "bad_out.apk",
+                    min_size=10,
+                    downloader=lambda _u, dest, _t: dest.write_bytes(bad_zip.read_bytes()),
+                )
+
+        # End-to-end Chaquopy-style callable updater proxy in android_bridge (Mode A & Mode B)
+        class FakeChaquopyUpdater:
+            def __init__(self, apk_status: str = "launched") -> None:
+                self.restarted = 0
+                self.installed_apks: list[str] = []
+                self.apk_status = apk_status
+
+            def __call__(self, *args, **kwargs):
+                raise TypeError("AndroidAppUpdater is not callable because it implements no functional interfaces")
+
+            def restartApp(self) -> bool:
+                self.restarted += 1
+                return True
+
+            def installApk(self, path: str) -> str:
+                self.installed_apks.append(path)
+                return self.apk_status
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bundle_zip = tmp_dir / "app_bundle.zip"
+            build_app_bundle_zip(ROOT_DIR / "app", bundle_zip, version="1.0.4")
+            fake_apk_file = tmp_dir / "fake.apk"
+            with zipfile.ZipFile(fake_apk_file, "w") as zf:
+                zf.writestr("AndroidManifest.xml", b"manifest")
+                zf.writestr("classes.dex", b"1" * 2048)
+
+            updater = FakeChaquopyUpdater(apk_status="needs_permission")
+            try:
+                init_res = json.loads(
+                    android_bridge.init_android_backend(str(tmp_dir / "app_files"), None, None, updater, 4)
+                )
+                self.assertTrue(init_res["ok"])
+                self.assertEqual(init_res["android_version_code"], 4)
+
+                # Mode A: bundle install & restartApp()
+                with patch(
+                    "app.main.check_github_update",
+                    return_value={
+                        "ok": True,
+                        "has_update": True,
+                        "update_type": "bundle",
+                        "latest_version": "1.0.4",
+                        "download_url": "https://example.com/app_bundle.zip",
+                        "bundle_download_url": "https://example.com/app_bundle.zip",
+                    },
+                ), patch(
+                    "app.updater._default_binary_downloader",
+                    side_effect=lambda _u, dest, _t: dest.write_bytes(bundle_zip.read_bytes()),
+                ):
+                    r_a = json.loads(android_bridge.dispatch_api("install_app_update", "[]"))
+                self.assertTrue(r_a["ok"] and r_a["restarting"], r_a)
+                self.assertEqual(updater.restarted, 1)
+                self.assertTrue((tmp_dir / "app_files" / "global" / "bundles" / "active.json").is_file())
+
+                # Mode B: needs_permission then launched
+                with patch(
+                    "app.main.check_github_update",
+                    return_value={
+                        "ok": True,
+                        "has_update": True,
+                        "update_type": "apk",
+                        "latest_version": "1.0.4",
+                        "download_url": "https://example.com/app.apk",
+                        "apk_download_url": "https://example.com/app.apk",
+                    },
+                ), patch(
+                    "app.main.download_and_stage_apk",
+                    side_effect=lambda url, dest, **kw: download_and_stage_apk(
+                        url,
+                        dest,
+                        min_size=100,
+                        downloader=lambda _u, p, _t: p.write_bytes(fake_apk_file.read_bytes()),
+                    ),
+                ):
+                    r_perm = json.loads(android_bridge.dispatch_api("install_app_update", "[]"))
+                    self.assertTrue(r_perm["ok"] and r_perm["needs_install_permission"], r_perm)
+                    updater.apk_status = "launched"
+                    r_launch = json.loads(android_bridge.dispatch_api("install_app_update", "[]"))
+                    self.assertTrue(r_launch["ok"] and r_launch["apk_installer_launched"], r_launch)
+                    self.assertEqual(len(updater.installed_apks), 2)
+            finally:
+                android_bridge.shutdown_android_backend()
 
 
 if __name__ == "__main__":

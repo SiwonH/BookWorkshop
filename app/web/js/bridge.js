@@ -148,6 +148,7 @@
     "export_book",
     "export_book_proof_bundle",
     "export_book_zip",
+    "install_app_update",
   ]);
 
   function invokeAndroidApi(method, args) {

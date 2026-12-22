@@ -28,6 +28,8 @@ android/build/
 android/app/build/
 android/local.properties
 *.apk
+*.keystore
+*.jks
 
 # OS junk
 Thumbs.db

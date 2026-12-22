@@ -138,13 +138,13 @@
     BW.state.bookDir = data.book_dir || "";
     BW.state.appVersion = data.app_version || "1.0.0";
     BW.state.appMode = data.app_mode || "normal";
+    BW.state.androidVersionCode = Number(data.android_version_code || 0);
     if (BW.state.appMode === "android") {
       document.body.classList.add("platform-android");
       document.querySelectorAll('.pub-fmt-chk[value="docx"]').forEach((chk) => {
         chk.checked = false;
         chk.disabled = true;
       });
-      $("desktopUpdateCard")?.classList.add("hidden");
     }
     BW.state.appState = data.app_state || BW.state.appState;
     applyTheme(BW.state.appState.theme, BW.state.appState.palette);
@@ -156,7 +156,13 @@
     }
     if ($("appModeBadge")) {
       $("appModeBadge").textContent =
-        BW.state.appMode === "test" ? "· [TEST 격리 모드]" : (BW.state.appMode === "guest" ? "· [공용 PC 임시 모드]" : "");
+        BW.state.appMode === "test"
+          ? "· [TEST 격리 모드]"
+          : (BW.state.appMode === "guest"
+            ? "· [공용 PC 임시 모드]"
+            : (BW.state.appMode === "android"
+              ? `· [안드로이드${BW.state.androidVersionCode ? ` APK #${BW.state.androidVersionCode}` : ""}]`
+              : ""));
     }
     if ($("githubRepoInput")) {
       $("githubRepoInput").value = BW.state.appState.github_repo || "";
@@ -1082,7 +1088,7 @@
         return;
       }
       await checkRemoteSyncAndPrompt();
-      if (boot.app_mode !== "android" && boot.app_state?.auto_check_updates && boot.app_state?.github_repo) {
+      if (boot.app_state?.auto_check_updates && boot.app_state?.github_repo) {
         await BW.backup?.checkForUpdates?.(true);
       }
     } catch (_err) {

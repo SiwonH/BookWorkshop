@@ -37,6 +37,8 @@ def init_android_backend(
     files_dir: str,
     browser_opener: Any = None,
     bundled_client_secret_json: str | None = None,
+    app_updater: Any = None,
+    android_version_code: int = 0,
 ) -> str:
     """Initialize WorkshopAPI singleton rooted at Android app-private filesDir."""
     global _API_INSTANCE, _PROXY_INSTANCE, _EXPOSED_METHODS
@@ -47,6 +49,7 @@ def init_android_backend(
                 "already_initialized": True,
                 **get_android_platform_info(),
                 "oauth_configured": _API_INSTANCE.gdrive_auth.has_client(),
+                "android_version_code": _API_INSTANCE.android_version_code,
                 "method_count": len(_EXPOSED_METHODS),
             })
 
@@ -69,11 +72,28 @@ def init_android_backend(
             elif callable(browser_opener):
                 opener_fn = browser_opener
 
+        restart_cb = None
+        install_apk_cb = None
+        if app_updater is not None:
+            restart_method = getattr(app_updater, "restartApp", None) or getattr(app_updater, "restart_app", None)
+            if callable(restart_method):
+                def _restart_app(_m: Any = restart_method) -> bool:
+                    return bool(_m())
+                restart_cb = _restart_app
+            install_method = getattr(app_updater, "installApk", None) or getattr(app_updater, "install_apk", None)
+            if callable(install_method):
+                def _install_apk(apk_path: str, _m: Any = install_method) -> str:
+                    return str(_m(str(apk_path)) or "")
+                install_apk_cb = _install_apk
+
         api = WorkshopAPI(
             global_dir=global_dir,
             books_dir=books_dir,
             app_mode="android",
             browser_opener=opener_fn,
+            android_version_code=int(android_version_code or 0),
+            android_restart_cb=restart_cb,
+            android_install_apk_cb=install_apk_cb,
         )
         if bundled_client_secret_json and str(bundled_client_secret_json).strip() and not api.gdrive_auth.has_client():
             try:
@@ -96,6 +116,7 @@ def init_android_backend(
             "ok": True,
             **get_android_platform_info(),
             "oauth_configured": api.gdrive_auth.has_client(),
+            "android_version_code": api.android_version_code,
             "global_dir": str(global_dir),
             "books_dir": str(books_dir),
             "method_count": len(exposed),

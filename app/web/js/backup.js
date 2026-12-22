@@ -45,7 +45,9 @@
     const summaryEl = $("updateModalSummary");
     const notesEl = $("updateModalNotes");
     const sizeTxt = formatBytes(info.asset_size);
-    const kindTxt = info.update_type === "bundle" ? "경량 코드 업데이트" : "실행 파일 전체 업데이트";
+    const kindTxt = info.update_type === "bundle"
+      ? "경량 코드 업데이트"
+      : (info.update_type === "apk" ? "안드로이드 앱(APK) 업데이트" : "실행 파일 전체 업데이트");
     const metaParts = [kindTxt];
     if (sizeTxt) metaParts.push(`약 ${sizeTxt}`);
 
@@ -72,9 +74,12 @@
     if (updateInProgress) return;
     const info = latestUpdateInfo;
     const isBundle = info?.update_type === "bundle";
+    const isApk = info?.update_type === "apk";
     const prepMsg = isBundle
       ? "경량 코드 번들을 내려받아 검증·적용하고 있습니다…"
-      : "새 실행 파일을 내려받아 준비하고 있습니다…";
+      : (isApk
+        ? "안드로이드 새 APK를 내려받아 설치를 준비하고 있습니다…"
+        : "새 실행 파일을 내려받아 준비하고 있습니다…");
     if (!fromModal && $("updatePromptModal")) {
       $("updatePromptModal").classList.remove("hidden");
     }
@@ -88,7 +93,14 @@
         setUpdateModalBusy(false);
         return showToast(res?.error || "업데이트 설치 실패", "error");
       }
-      if (res.dev_mode) {
+      if (res.needs_install_permission) {
+        setUpdateModalBusy(false);
+        showToast(res.message || "설정에서 '이 출처 허용'을 켠 뒤 다시 시도해 주세요.", "info");
+      } else if (res.apk_installer_launched) {
+        setUpdateModalBusy(false);
+        closeUpdateModal();
+        showToast(res.message || "안드로이드 설치 화면이 열렸습니다.", "success");
+      } else if (res.dev_mode) {
         setUpdateModalBusy(false);
         closeUpdateModal();
         showToast(res.message || "개발 모드 스테이징 완료", "info");
