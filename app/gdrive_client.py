@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
@@ -36,6 +36,12 @@ OAUTH_SCOPES = (
 
 class GDriveAuthExpiredError(RuntimeError):
     """Raised when Google OAuth refresh token or access token is expired/revoked."""
+
+
+def _is_network_transport_error(exc: BaseException) -> bool:
+    if isinstance(exc, (urllib.error.HTTPError, GDriveAuthExpiredError)):
+        return False
+    return isinstance(exc, (urllib.error.URLError, TimeoutError, OSError))
 
 
 def parse_client_secret_json(raw: dict[str, Any]) -> tuple[str, str]:
@@ -201,6 +207,21 @@ class GDriveClient:
         self._browser_opener = browser_opener or webbrowser.open
         self._token_lock = threading.RLock()
         self._folder_cache: dict[tuple[str, ...], str] = {}
+        self._pending_oauth: dict[str, Any] | None = None
+        self._pending_exchange_in_progress: bool = False
+        self._last_login_error: str = ""
+        self._active_login_cancel: threading.Event | None = None
+
+    def _has_fresh_pending_oauth(self) -> bool:
+        with self._token_lock:
+            pending = self._pending_oauth
+            if not pending:
+                return False
+            created_at = float(pending.get("created_at") or 0.0)
+            if (time.time() - created_at) < 180.0:
+                return True
+            self._pending_oauth = None
+            return False
 
     def status_info(self) -> dict[str, Any]:
         tok = self.auth_store.get_token() or {}
@@ -212,6 +233,8 @@ class GDriveClient:
             "available": oauth_ok and signed_in,
             "email": str(tok.get("email") or ""),
             "public_pc_mode": self.auth_store.is_public_pc_mode(),
+            "pending_login": self._has_fresh_pending_oauth(),
+            "last_login_error": str(self._last_login_error or ""),
         }
 
     def _http_call(
@@ -315,58 +338,305 @@ class GDriveClient:
             req_headers["Authorization"] = f"Bearer {token}"
             return self._http_call(url, method=method, data=data, headers=req_headers, timeout=timeout)
 
-    def interactive_login(self, *, public_pc_mode: bool = False, timeout: float = 180.0) -> dict[str, Any]:
-        """Run OAuth 2.0 PKCE login via system browser and loopback HTTP callback."""
+    def _exchange_authorization_code(
+        self,
+        code: str,
+        verifier: str,
+        redirect_uri: str,
+        *,
+        public_pc_mode: bool = False,
+        retry_count: int = 2,
+        retry_delay: float = 0.5,
+    ) -> dict[str, Any]:
         client_id, client_secret = self.auth_store.get_client()
+        token_params = {
+            "client_id": client_id,
+            "code": code,
+            "code_verifier": verifier,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri,
+        }
+        if client_secret:
+            token_params["client_secret"] = client_secret
+
+        attempts = max(1, int(retry_count))
+        tok_res: dict[str, Any] = {}
+        last_exc: Exception | None = None
+        for idx in range(attempts):
+            try:
+                tok_res = self._form_post(OAUTH_TOKEN_URL, token_params, timeout=25.0)
+                last_exc = None
+                break
+            except Exception as exc:
+                last_exc = exc
+                if _is_network_transport_error(exc) and idx + 1 < attempts:
+                    time.sleep(retry_delay)
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+
+        access = str(tok_res.get("access_token") or "").strip()
+        if not access:
+            raise RuntimeError("Google 액세스 토큰을 받지 못했습니다.")
+        email = ""
+        try:
+            u_raw = self._http_call(USERINFO_URL, headers={"Authorization": f"Bearer {access}"}, timeout=15.0)
+            email = str(json.loads(u_raw.decode("utf-8", errors="replace")).get("email") or "")
+        except Exception:
+            pass
+        saved = self.auth_store.save_token(
+            {
+                "access_token": access,
+                "refresh_token": str(tok_res.get("refresh_token") or ""),
+                "expires_at": time.time() + int(tok_res.get("expires_in") or 3500),
+                "email": email,
+            },
+            public_pc_mode=public_pc_mode,
+        )
+        with self._token_lock:
+            self._folder_cache.clear()
+            self._pending_oauth = None
+            self._last_login_error = ""
+        return {"ok": True, "email": saved.get("email", ""), "public_pc_mode": bool(saved.get("public_pc_mode"))}
+
+    def complete_pending_login(self, *, retry_delay: float = 0.5) -> dict[str, Any]:
+        """Finish a deferred OAuth code exchange once the app returns to the foreground."""
+        with self._token_lock:
+            if self.auth_store.is_signed_in():
+                self._pending_oauth = None
+                self._last_login_error = ""
+                return {
+                    "ok": True,
+                    "already_signed_in": True,
+                    "completed": False,
+                    "pending": False,
+                    "email": str((self.auth_store.get_token() or {}).get("email") or ""),
+                }
+            if self._pending_exchange_in_progress:
+                return {
+                    "ok": True,
+                    "completed": False,
+                    "pending": True,
+                }
+            if not self._has_fresh_pending_oauth() or not self._pending_oauth:
+                return {
+                    "ok": True,
+                    "completed": False,
+                    "pending": False,
+                    "last_login_error": str(self._last_login_error or ""),
+                }
+            pending = dict(self._pending_oauth)
+            self._pending_exchange_in_progress = True
+
+        try:
+            res = self._exchange_authorization_code(
+                str(pending["code"]),
+                str(pending["verifier"]),
+                str(pending["redirect_uri"]),
+                public_pc_mode=bool(pending.get("public_pc_mode")),
+                retry_count=2,
+                retry_delay=retry_delay,
+            )
+            return {**res, "completed": True, "pending": False}
+        except Exception as exc:
+            if _is_network_transport_error(exc):
+                with self._token_lock:
+                    still_fresh = self._has_fresh_pending_oauth()
+                    self._last_login_error = f"네트워크 연결 대기 중: {exc}"
+                    err_msg = self._last_login_error
+                return {
+                    "ok": False,
+                    "completed": False,
+                    "pending": still_fresh,
+                    "error": err_msg,
+                }
+            with self._token_lock:
+                self._pending_oauth = None
+                self._last_login_error = str(exc)
+                err_msg = self._last_login_error
+            return {
+                "ok": False,
+                "completed": False,
+                "pending": False,
+                "error": err_msg,
+            }
+        finally:
+            with self._token_lock:
+                self._pending_exchange_in_progress = False
+
+    def interactive_login(
+        self,
+        *,
+        public_pc_mode: bool = False,
+        timeout: float = 180.0,
+        retry_delay: float = 0.5,
+    ) -> dict[str, Any]:
+        """Run OAuth 2.0 PKCE login via system browser and threaded loopback HTTP callback."""
+        self.auth_store.get_client()
         verifier, challenge = build_pkce_pair()
         expected_state = secrets.token_urlsafe(24)
-        auth_result: dict[str, str] = {}
+        client_id, _ = self.auth_store.get_client()
+        outcome: dict[str, Any] = {}
         done_event = threading.Event()
+        cancel_event = threading.Event()
+        cb_lock = threading.Lock()
+        handled = [False]
+
+        with self._token_lock:
+            prev_cancel = self._active_login_cancel
+            if prev_cancel is not None:
+                prev_cancel.set()
+            self._active_login_cancel = cancel_event
+            self._pending_oauth = None
+            self._last_login_error = ""
+
+        class _CallbackServer(ThreadingHTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        redirect_uri_holder = [""]
+        client_ref = self
 
         class _CallbackHandler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
                 return
+
+            def _send_html(self, status_code: int, inner_html: str) -> None:
+                body = (
+                    "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
+                    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    "<title>BookWorkshop Google 로그인</title></head>"
+                    "<body style='font-family:sans-serif;padding:36px 20px;text-align:center;line-height:1.6;'>"
+                    f"{inner_html}</body></html>"
+                ).encode("utf-8")
+                self.send_response(status_code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
 
             def do_GET(self) -> None:
                 parsed = urllib.parse.urlparse(self.path)
                 params = urllib.parse.parse_qs(parsed.query)
                 if parsed.path != "/callback":
                     self.send_response(404)
+                    self.send_header("Connection", "close")
                     self.end_headers()
                     return
-                if params.get("error"):
-                    auth_result["error"] = str(params["error"][0])
-                elif params.get("state", [""])[0] != expected_state:
-                    auth_result["error"] = "state_mismatch"
-                elif params.get("code"):
-                    auth_result["code"] = str(params["code"][0])
-                else:
-                    auth_result["error"] = "missing_code"
 
-                ok_msg = (
-                    "<h2>Google 로그인이 완료되었습니다</h2><p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
-                    if "code" in auth_result
-                    else f"<h2>로그인 실패</h2><p>{html.escape(auth_result.get('error', '알 수 없는 오류'))}</p>"
-                )
-                body = (
-                    "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
-                    "<title>BookWorkshop Google 로그인</title></head>"
-                    "<body style='font-family:sans-serif;padding:40px;text-align:center;'>"
-                    f"{ok_msg}</body></html>"
-                ).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                with cb_lock:
+                    if handled[0]:
+                        already_msg = "<h2>처리 중이거나 완료되었습니다</h2><p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
+                        self._send_html(200, already_msg)
+                        return
+                    handled[0] = True
+
+                raw_error = str(params["error"][0]) if params.get("error") else ""
+                got_state = params.get("state", [""])[0]
+                code = str(params["code"][0]) if params.get("code") else ""
+
+                if raw_error:
+                    err_msg = f"Google 로그인 거부 또는 오류: {raw_error}"
+                    with client_ref._token_lock:
+                        client_ref._last_login_error = err_msg
+                    outcome["error"] = err_msg
+                    inner = (
+                        "<h2>Google 로그인 실패</h2>"
+                        f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
+                        "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                    )
+                    self._send_html(200, inner)
+                    done_event.set()
+                    return
+
+                if got_state != expected_state:
+                    err_msg = "Google 로그인 거부 또는 오류: state_mismatch"
+                    with client_ref._token_lock:
+                        client_ref._last_login_error = err_msg
+                    outcome["error"] = err_msg
+                    inner = (
+                        "<h2>Google 로그인 실패</h2>"
+                        f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
+                        "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                    )
+                    self._send_html(200, inner)
+                    done_event.set()
+                    return
+
+                if not code:
+                    err_msg = "Google 로그인 거부 또는 오류: missing_code"
+                    with client_ref._token_lock:
+                        client_ref._last_login_error = err_msg
+                    outcome["error"] = err_msg
+                    inner = (
+                        "<h2>Google 로그인 실패</h2>"
+                        f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
+                        "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                    )
+                    self._send_html(200, inner)
+                    done_event.set()
+                    return
+
+                try:
+                    res = client_ref._exchange_authorization_code(
+                        code,
+                        verifier,
+                        redirect_uri_holder[0],
+                        public_pc_mode=public_pc_mode,
+                        retry_count=2,
+                        retry_delay=retry_delay,
+                    )
+                    outcome["result"] = res
+                    email_txt = f"<p>연결된 계정: <strong>{html.escape(str(res.get('email')))}</strong></p>" if res.get("email") else ""
+                    inner = (
+                        "<h2>✓ Google 로그인이 완료되었습니다</h2>"
+                        f"{email_txt}"
+                        "<p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
+                    )
+                except Exception as exc:
+                    if _is_network_transport_error(exc):
+                        with client_ref._token_lock:
+                            client_ref._pending_oauth = {
+                                "code": code,
+                                "verifier": verifier,
+                                "redirect_uri": redirect_uri_holder[0],
+                                "public_pc_mode": bool(public_pc_mode),
+                                "created_at": time.time(),
+                            }
+                        outcome["pending_foreground"] = True
+                        outcome["network_hint"] = str(exc)
+                        inner = (
+                            "<h2>인증 코드를 받았습니다</h2>"
+                            "<p>이 브라우저 창을 닫고 BookWorkshop 앱으로 돌아가면 Google Drive 연결이 자동으로 마무리됩니다.</p>"
+                        )
+                    else:
+                        err_msg = str(exc)
+                        with client_ref._token_lock:
+                            client_ref._last_login_error = err_msg
+                        outcome["error"] = err_msg
+                        inner = (
+                            "<h2>Google 로그인 실패</h2>"
+                            f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
+                            "<p>이 브라우저 창을 닫고 BookWorkshop에서 오류 내용을 확인한 뒤 다시 시도해 주세요.</p>"
+                        )
+
+                self._send_html(200, inner)
                 done_event.set()
 
-        server = HTTPServer(("127.0.0.1", 0), _CallbackHandler)
+        server = _CallbackServer(("127.0.0.1", 0), _CallbackHandler)
+        server.timeout = 0.5
         redirect_uri = f"http://127.0.0.1:{server.server_address[1]}/callback"
+        redirect_uri_holder[0] = redirect_uri
 
         def _serve() -> None:
-            while not done_event.is_set():
-                server.handle_request()
+            while not done_event.is_set() and not cancel_event.is_set():
+                try:
+                    server.handle_request()
+                except OSError:
+                    break
 
         srv_thread = threading.Thread(target=_serve, daemon=True)
         srv_thread.start()
@@ -385,43 +655,39 @@ class GDriveClient:
                 }
             )
             self._browser_opener(f"{OAUTH_AUTH_URL}?{query}")
-            if not done_event.wait(timeout=timeout):
-                raise TimeoutError("브라우저 Google 로그인 대기 시간이 초과되었습니다.")
-            if auth_result.get("error"):
-                raise RuntimeError(f"Google 로그인 거부 또는 오류: {auth_result['error']}")
-            code = auth_result.get("code") or ""
-            token_params = {
-                "client_id": client_id,
-                "code": code,
-                "code_verifier": verifier,
-                "grant_type": "authorization_code",
-                "redirect_uri": redirect_uri,
-            }
-            if client_secret:
-                token_params["client_secret"] = client_secret
-            tok_res = self._form_post(OAUTH_TOKEN_URL, token_params, timeout=30.0)
-            access = str(tok_res.get("access_token") or "").strip()
-            if not access:
-                raise RuntimeError("Google 액세스 토큰을 받지 못했습니다.")
-            email = ""
-            try:
-                u_raw = self._http_call(USERINFO_URL, headers={"Authorization": f"Bearer {access}"}, timeout=15.0)
-                email = str(json.loads(u_raw.decode("utf-8", errors="replace")).get("email") or "")
-            except Exception:
-                pass
-            saved = self.auth_store.save_token(
-                {
-                    "access_token": access,
-                    "refresh_token": str(tok_res.get("refresh_token") or ""),
-                    "expires_at": time.time() + int(tok_res.get("expires_in") or 3500),
-                    "email": email,
-                },
-                public_pc_mode=public_pc_mode,
-            )
-            self._folder_cache.clear()
-            return {"ok": True, "email": saved.get("email", ""), "public_pc_mode": bool(saved.get("public_pc_mode"))}
+            deadline = time.monotonic() + timeout
+            while not done_event.is_set() and not cancel_event.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                done_event.wait(timeout=min(0.2, remaining))
+
+            if cancel_event.is_set():
+                raise RuntimeError("새 Google 로그인 요청으로 이전 대기가 취소되었습니다.")
+            if not done_event.is_set():
+                err_msg = "브라우저 Google 로그인 대기 시간이 초과되었습니다."
+                with self._token_lock:
+                    self._last_login_error = err_msg
+                raise TimeoutError(err_msg)
+            if outcome.get("result"):
+                return outcome["result"]
+            if outcome.get("pending_foreground"):
+                return {
+                    "ok": True,
+                    "pending_foreground": True,
+                    "email": "",
+                    "public_pc_mode": bool(public_pc_mode),
+                    "network_hint": str(outcome.get("network_hint") or ""),
+                }
+            err_msg = str(outcome.get("error") or "Google 로그인에 실패했습니다.")
+            with self._token_lock:
+                self._last_login_error = err_msg
+            raise RuntimeError(err_msg)
         finally:
             done_event.set()
+            with self._token_lock:
+                if self._active_login_cancel is cancel_event:
+                    self._active_login_cancel = None
             try:
                 server.server_close()
             except Exception:
@@ -436,7 +702,10 @@ class GDriveClient:
             except Exception:
                 pass
         self.auth_store.clear_token()
-        self._folder_cache.clear()
+        with self._token_lock:
+            self._folder_cache.clear()
+            self._pending_oauth = None
+            self._last_login_error = ""
         return {"ok": True}
 
     def _find_child_folder(self, parent_id: str, name: str) -> str | None:

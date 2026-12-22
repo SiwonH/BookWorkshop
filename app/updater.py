@@ -707,6 +707,7 @@ def clean_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, st
                 if part and os.path.normcase(os.path.normpath(part)) != norm_mei
             ]
             cleaned[path_key] = os.pathsep.join(parts)
+    cleaned["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     return cleaned
 
 
@@ -747,6 +748,7 @@ def launch_windows_relaunch(target_exe: Path, pid: int, extra_args: list[str] | 
         "} catch {}",
         "Start-Sleep -Milliseconds 600",
         "Get-ChildItem Env: | Where-Object { $_.Name -like '_PYI_*' -or $_.Name -like '_MEIPASS*' } | Remove-Item -ErrorAction SilentlyContinue",
+        "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'",
     ]
     if args:
         arg_expr = ", ".join(_ps_format_process_arg(a) for a in args)
@@ -793,6 +795,7 @@ def launch_windows_self_replace(staged_exe: Path, target_exe: Path, pid: int) ->
             "  }",
             "}",
             "Get-ChildItem Env: | Where-Object { $_.Name -like '_PYI_*' -or $_.Name -like '_MEIPASS*' } | Remove-Item -ErrorAction SilentlyContinue",
+            "$env:PYINSTALLER_RESET_ENVIRONMENT = '1'",
             "Start-Process -FilePath $target -WorkingDirectory $workDir",
             "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
         ]

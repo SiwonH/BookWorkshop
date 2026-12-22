@@ -216,6 +216,7 @@
   }
 
   let _syncSidebarArrows = () => {};
+  let _loadRemoteBooks = async () => {};
 
   function syncMobileDim() {
     const dim = $("mobileDim");
@@ -868,6 +869,7 @@
     }
 
     $("loadRemoteBooksBtn")?.addEventListener("click", loadRemoteBooks);
+    _loadRemoteBooks = loadRemoteBooks;
 
     // Enter shortcuts in modal form inputs
     const bindEnterClick = (inputId, btnId) => {
@@ -894,13 +896,30 @@
     $("startupGoogleLoginBtn")?.addEventListener("click", async () => {
       const btn = $("startupGoogleLoginBtn");
       const publicPc = BW.state.appMode === "android" ? false : Boolean($("startupPublicPcChk")?.checked);
+      BW.backup?.setLoginError?.("");
+      BW.state.gdriveLoginInProgress = true;
       if (btn) {
         btn.disabled = true;
         btn.textContent = "브라우저 로그인 대기 중…";
       }
       try {
         const res = await BW.api.callApi("login_gdrive", publicPc);
-        if (!res.ok) return showToast(res.error || "Google 로그인 실패", "error");
+        if (!res.ok) {
+          const errMsg = res.error || "Google 로그인 실패";
+          BW.backup?.setLoginError?.(errMsg);
+          return showToast(errMsg, "error");
+        }
+        if (res.pending_foreground) {
+          BW.state.gdrivePendingForeground = true;
+          if (document.visibilityState === "visible") {
+            await syncGdriveAuthOnResume();
+          } else {
+            showToast("인증 코드를 받았습니다. 앱으로 돌아오면 자동으로 마무리됩니다.", "info");
+          }
+          return;
+        }
+        BW.state.gdrivePendingForeground = false;
+        BW.backup?.setLoginError?.("");
         $("googleLoginModal")?.classList.add("hidden");
         await BW.backup?.refresh?.();
         showToast(
@@ -914,12 +933,24 @@
           await checkRemoteSyncAndPrompt();
         }
       } finally {
+        BW.state.gdriveLoginInProgress = false;
         if (btn) {
           btn.disabled = false;
           btn.textContent = "🔑 Google로 로그인";
         }
       }
     });
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        syncGdriveAuthOnResume();
+      }
+    });
+    if (typeof window.addEventListener === "function") {
+      window.addEventListener("focus", () => {
+        syncGdriveAuthOnResume();
+      });
+    }
 
     $("remoteBooksList")?.addEventListener("click", async (e) => {
       const btn = e.target.closest(".restore-remote-slug-btn");
@@ -1074,21 +1105,65 @@
     }
   }
 
+  let resumeSyncBusy = false;
+
+  async function syncGdriveAuthOnResume() {
+    if (resumeSyncBusy) return;
+    const modalOpen = Boolean($("googleLoginModal") && !$("googleLoginModal").classList.contains("hidden"));
+    if (!modalOpen && !BW.state.gdriveLoginInProgress && !BW.state.gdrivePendingForeground) {
+      return;
+    }
+    resumeSyncBusy = true;
+    try {
+      const res = await BW.api.callApi("complete_pending_gdrive_login");
+      if (res && res.status && res.status.signed_in) {
+        BW.state.gdrivePendingForeground = false;
+        BW.backup?.setLoginError?.("");
+        const wasStartupModalOpen = Boolean($("googleLoginModal") && !$("googleLoginModal").classList.contains("hidden"));
+        $("googleLoginModal")?.classList.add("hidden");
+        await BW.backup?.refresh?.();
+        if (wasStartupModalOpen || res.completed) {
+          showToast("Google Drive 계정이 연결되었습니다.", "success");
+        }
+        if (wasStartupModalOpen) {
+          if (!BW.state.hasBook) {
+            $("bookModal")?.classList.remove("hidden");
+            await _loadRemoteBooks();
+          } else {
+            await checkRemoteSyncAndPrompt();
+          }
+        }
+      } else if (res && !res.ok && res.error) {
+        BW.state.gdrivePendingForeground = Boolean(res.pending_foreground);
+        BW.backup?.setLoginError?.(res.error);
+        showToast(res.error, "error");
+      } else if (res && res.status && res.status.last_login_error) {
+        BW.backup?.setLoginError?.(res.status.last_login_error);
+      }
+    } finally {
+      resumeSyncBusy = false;
+    }
+  }
+
   async function runBackgroundStartupChecks(boot) {
     try {
       if (boot.bg_backup_notice) {
         showToast(boot.bg_backup_notice, "error");
       }
       const gstat = boot.gdrive_status || {};
-      if (gstat.oauth_configured && !gstat.signed_in) {
+      const needLogin = Boolean(gstat.oauth_configured && !gstat.signed_in);
+      if (needLogin) {
         if ($("startupPublicPcChk")) {
           $("startupPublicPcChk").checked = boot.app_mode === "guest";
         }
+        if (gstat.last_login_error) {
+          BW.backup?.setLoginError?.(gstat.last_login_error);
+        }
         $("bookModal")?.classList.add("hidden");
         $("googleLoginModal")?.classList.remove("hidden");
-        return;
+      } else {
+        await checkRemoteSyncAndPrompt();
       }
-      await checkRemoteSyncAndPrompt();
       if (boot.app_state?.auto_check_updates && boot.app_state?.github_repo) {
         await BW.backup?.checkForUpdates?.(true);
       }
@@ -1172,6 +1247,7 @@
     closeMobileOverlays,
     setMobileKeyboardOpen,
     handleAndroidBack,
+    syncGdriveAuthOnResume,
     reloadFromBackend: async () => {
       const boot = await BW.api.callApi("get_bootstrap");
       await applyBootstrapPayload(boot);

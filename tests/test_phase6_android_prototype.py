@@ -216,6 +216,7 @@ documentElement.getAttribute = () => null;
 const docListeners = {};
 const mockDocument = {
   readyState: "loading",
+  visibilityState: "visible",
   documentElement,
   body: bodyNode,
   getElementById: (id) => byId[id] || null,
@@ -230,6 +231,8 @@ const mockDocument = {
 };
 
 const invoked = [];
+let mockLoginShouldFail = false;
+let mockPendingCompleteSignedIn = false;
 const mockBoot = {
   ok: true,
   app_version: "1.0.2",
@@ -295,6 +298,30 @@ const sandbox = {
           state: { revision: 2, disk_revision: 1, dirty: true, metrics: { with_spaces: 12, without_spaces: 10, lines: 2, paragraphs: 2 } },
         };
       }
+      if (method === "login_gdrive") {
+        resp = mockLoginShouldFail
+          ? { ok: false, error: "OAuth 테스트 오류: invalid_grant" }
+          : { ok: true, pending_foreground: true, status: { oauth_configured: true, signed_in: false, available: false } };
+      }
+      if (method === "complete_pending_gdrive_login") {
+        resp = mockPendingCompleteSignedIn
+          ? { ok: true, completed: true, pending_foreground: false, status: { oauth_configured: true, signed_in: true, available: true, email: "resume@example.com" } }
+          : { ok: true, completed: false, pending_foreground: false, status: { oauth_configured: true, signed_in: false, available: false } };
+      }
+      if (method === "get_backup_status") {
+        resp = {
+          ok: true,
+          status: {
+            oauth_configured: true,
+            signed_in: mockPendingCompleteSignedIn,
+            available: mockPendingCompleteSignedIn,
+            email: mockPendingCompleteSignedIn ? "resume@example.com" : "",
+            remote_target: "BookWorkshop_Backup",
+            history: [],
+          },
+          settings: {},
+        };
+      }
       const b64 = Buffer.from(JSON.stringify(resp), "utf8").toString("base64");
       setTimeout(() => sandbox.BW._onAndroidResultBase64(reqId, b64), 5);
     },
@@ -315,6 +342,23 @@ for (const rel of config.scripts) {
   await new Promise((r) => setTimeout(r, 520));
 
   const startupLoginAutoOpened = !byId.googleLoginModal.classList.contains("hidden");
+
+  // Failed login keeps modal open and displays persistent error message
+  mockLoginShouldFail = true;
+  await byId.startupGoogleLoginBtn.dispatchEvent({ type: "click" });
+  const loginErrorShown = !byId.googleLoginErrorBox.classList.contains("hidden") && byId.googleLoginErrorBox.textContent.includes("invalid_grant");
+  const loginModalStillOpenAfterFail = !byId.googleLoginModal.classList.contains("hidden");
+
+  // Returning to foreground completes pending login and closes modal
+  mockLoginShouldFail = false;
+  mockPendingCompleteSignedIn = true;
+  for (const fn of docListeners["visibilitychange"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 40));
+  const resumeCompletedClosedModal = byId.googleLoginModal.classList.contains("hidden");
+  const resumeInvoked = invoked.includes("complete_pending_gdrive_login");
+
+  // Re-open login modal to verify Android Back dismissal
+  byId.googleLoginModal.classList.remove("hidden");
   const backClosedLoginModal = sandbox.BW.app.handleAndroidBack();
   const loginModalHiddenAfterBack = byId.googleLoginModal.classList.contains("hidden");
 
@@ -351,6 +395,10 @@ for (const rel of config.scripts) {
     hasAndroidBodyClass: bodyNode.classList.contains("platform-android"),
     invoked,
     startupLoginAutoOpened,
+    loginErrorShown,
+    loginModalStillOpenAfterFail,
+    resumeCompletedClosedModal,
+    resumeInvoked,
     backClosedLoginModal,
     loginModalHiddenAfterBack,
     backClosedModal,
@@ -390,6 +438,10 @@ for (const rel of config.scripts) {
             self.assertIn("open_scene", data["invoked"])
             self.assertEqual(data["editorContent"], "sc_1")
             self.assertTrue(data["startupLoginAutoOpened"])
+            self.assertTrue(data["loginErrorShown"])
+            self.assertTrue(data["loginModalStillOpenAfterFail"])
+            self.assertTrue(data["resumeCompletedClosedModal"])
+            self.assertTrue(data["resumeInvoked"])
             self.assertTrue(data["backClosedLoginModal"])
             self.assertTrue(data["loginModalHiddenAfterBack"])
             self.assertTrue(data["backClosedModal"])

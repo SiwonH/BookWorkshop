@@ -1032,6 +1032,7 @@ class TestPhase5Features(unittest.TestCase):
         self.assertEqual(cleaned["SYSTEMROOT"], r"C:\Windows")
         self.assertEqual(cleaned["MY_KEEP_VAR"], "ok")
         self.assertEqual(cleaned["PATH"], r"C:\Windows\System32")
+        self.assertEqual(cleaned["PYINSTALLER_RESET_ENVIRONMENT"], "1")
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -1050,10 +1051,155 @@ class TestPhase5Features(unittest.TestCase):
                         self.assertIn("_PYI_*", body)
                         self.assertIn("_MEIPASS*", body)
                         self.assertIn("Remove-Item -ErrorAction SilentlyContinue", body)
+                        self.assertIn("$env:PYINSTALLER_RESET_ENVIRONMENT = '1'", body)
                         self.assertIn("Start-Sleep -Milliseconds 600", body)
                 finally:
                     ps1_relaunch.unlink(missing_ok=True)
                     ps1_replace.unlink(missing_ok=True)
+
+    def test_gdrive_interactive_login_sync_exchange_error_and_foreground_retry(self) -> None:
+        import io
+        import json
+        import threading
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        from app.gdrive_client import GDriveClient
+
+        class _FakeResp:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def read(self) -> bytes:
+                return self._payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a) -> None:
+                return None
+
+        def _hit_callback(auth_url: str, *, code: str = "abc_code") -> tuple[int, str]:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)
+            cb = f"{qs['redirect_uri'][0]}?{urllib.parse.urlencode({'code': code, 'state': qs['state'][0]})}"
+            with urllib.request.urlopen(cb, timeout=5) as resp:
+                return resp.status, resp.read().decode("utf-8")
+
+        # Case 1: token saved BEFORE callback HTML returns success
+        with tempfile.TemporaryDirectory() as tmp:
+            global_dir = Path(tmp) / "global"
+            auth = GDriveAuthStore(global_dir)
+            auth.save_client("cid_1", "csec_1")
+            captured: dict[str, object] = {}
+
+            def _ok_http(req, timeout=60.0):
+                if "oauth2.googleapis.com/token" in req.full_url:
+                    return _FakeResp(json.dumps({"access_token": "tok_1", "refresh_token": "ref_1", "expires_in": 3600}).encode("utf-8"))
+                return _FakeResp(json.dumps({"email": "writer@example.com"}).encode("utf-8"))
+
+            def _browser_ok(url: str) -> None:
+                def _run() -> None:
+                    status, body = _hit_callback(url)
+                    captured["status"] = status
+                    captured["body"] = body
+                    captured["token_exists_at_response"] = auth.token_path.is_file()
+                t = threading.Thread(target=_run, daemon=True)
+                captured["thread"] = t
+                t.start()
+
+            client = GDriveClient(auth, http_opener=_ok_http, browser_opener=_browser_ok)
+            res = client.interactive_login(timeout=5.0, retry_delay=0.01)
+            captured["thread"].join(timeout=5.0)
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["email"], "writer@example.com")
+            self.assertEqual(captured["status"], 200)
+            self.assertIn("Google 로그인이 완료되었습니다", str(captured["body"]))
+            self.assertTrue(captured["token_exists_at_response"])
+            self.assertFalse(client.status_info()["pending_login"])
+            self.assertEqual(client.status_info()["last_login_error"], "")
+
+        # Case 2: OAuth HTTP 400 error -> browser shows failure (never false success), error retained in status
+        with tempfile.TemporaryDirectory() as tmp:
+            global_dir = Path(tmp) / "global"
+            auth = GDriveAuthStore(global_dir)
+            auth.save_client("cid_2", "csec_2")
+            captured = {}
+
+            def _err_http(req, timeout=60.0):
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    400,
+                    "Bad Request",
+                    hdrs={},
+                    fp=io.BytesIO(b'{"error":"invalid_grant","error_description":"bad code"}'),
+                )
+
+            def _browser_err(url: str) -> None:
+                def _run() -> None:
+                    status, body = _hit_callback(url)
+                    captured["status"] = status
+                    captured["body"] = body
+                t = threading.Thread(target=_run, daemon=True)
+                captured["thread"] = t
+                t.start()
+
+            client = GDriveClient(auth, http_opener=_err_http, browser_opener=_browser_err)
+            with self.assertRaises(RuntimeError):
+                client.interactive_login(timeout=5.0, retry_delay=0.01)
+            captured["thread"].join(timeout=5.0)
+            self.assertEqual(captured["status"], 200)
+            self.assertIn("Google 로그인 실패", str(captured["body"]))
+            self.assertNotIn("완료되었습니다", str(captured["body"]))
+            self.assertFalse(auth.token_path.is_file())
+            self.assertTrue(client.status_info()["last_login_error"])
+
+        # Case 3: Background URLError -> pending_foreground -> complete_pending_gdrive_login succeeds
+        with tempfile.TemporaryDirectory() as tmp:
+            global_dir = Path(tmp) / "global"
+            api = WorkshopAPI(global_dir=global_dir, books_dir=Path(tmp) / "books", snapshot_delay=0.05)
+            try:
+                api.save_gdrive_oauth_client("cid_3", "csec_3")
+                captured = {}
+                state = {"online": False}
+
+                def _flaky_http(req, timeout=60.0):
+                    if not state["online"]:
+                        raise urllib.error.URLError("Network is unreachable")
+                    if "oauth2.googleapis.com/token" in req.full_url:
+                        return _FakeResp(json.dumps({"access_token": "tok_3", "refresh_token": "ref_3", "expires_in": 3600}).encode("utf-8"))
+                    return _FakeResp(json.dumps({"email": "mobile@example.com"}).encode("utf-8"))
+
+                def _browser_pending(url: str) -> None:
+                    def _run() -> None:
+                        status, body = _hit_callback(url)
+                        captured["status"] = status
+                        captured["body"] = body
+                    t = threading.Thread(target=_run, daemon=True)
+                    captured["thread"] = t
+                    t.start()
+
+                api.gdrive_client._http_opener = _flaky_http
+                api.gdrive_client._browser_opener = _browser_pending
+
+                first = api.login_gdrive(False)
+                captured["thread"].join(timeout=5.0)
+                self.assertTrue(first["ok"], first)
+                self.assertTrue(first["pending_foreground"])
+                self.assertIn("BookWorkshop 앱으로 돌아가면", str(captured["body"]))
+                self.assertFalse(api.gdrive_auth.token_path.is_file())
+                self.assertTrue(api.gdrive_client.status_info()["pending_login"])
+
+                state["online"] = True
+                second = api.complete_pending_gdrive_login()
+                self.assertTrue(second["ok"], second)
+                self.assertTrue(second["completed"])
+                self.assertTrue(second["status"]["signed_in"])
+                self.assertEqual(second["status"]["email"], "mobile@example.com")
+                self.assertTrue(api.gdrive_auth.token_path.is_file())
+                self.assertFalse(second["status"]["pending_login"])
+                self.assertEqual(second["status"]["last_login_error"], "")
+            finally:
+                api.shutdown()
 
 
 if __name__ == "__main__":

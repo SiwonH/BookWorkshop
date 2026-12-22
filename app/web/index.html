@@ -342,6 +342,7 @@
         <div class="panel-card">
           <h2>1. Google Drive 직접 로그인 &amp; 이원화 백업</h2>
           <div id="gdriveStatusLine" style="font-size:13.5px; color:var(--muted);">상태 확인 중…</div>
+          <div id="gdriveLoginErrorBox" class="hidden" style="margin-top:4px; padding:8px 10px; border-radius:8px; border:1px solid var(--danger); background:rgba(220,38,38,0.08); color:var(--danger); font-size:12.5px; line-height:1.5; white-space:pre-wrap; word-break:break-word;"></div>
           <div class="panel-actions">
             <button class="btn-primary" id="gdriveLoginBtn" type="button">🔑 Google로 로그인</button>
             <button class="btn-secondary hidden" id="gdriveLogoutBtn" type="button">로그아웃</button>
@@ -756,6 +757,7 @@
       <label class="search-opt" id="startupPublicPcLabel" style="margin-top:4px;">
         <input id="startupPublicPcChk" type="checkbox"> 공용 PC 모드 (창 닫을 때 자동 백업 후 로그아웃 · 기록 삭제)
       </label>
+      <div id="googleLoginErrorBox" class="hidden" style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--danger); background:rgba(220,38,38,0.08); color:var(--danger); font-size:12.5px; line-height:1.5; white-space:pre-wrap; word-break:break-word;"></div>
     </div>
     <div class="modal-foot">
       <button class="btn-secondary" id="startupSkipLoginBtn" type="button">나중에 하기</button>

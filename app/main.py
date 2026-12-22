@@ -1186,10 +1186,30 @@ class WorkshopAPI:
         try:
             res = self.gdrive_client.interactive_login(public_pc_mode=bool(public_pc_mode or self.app_mode == "guest"))
             with self._lock:
-                if self.backup_manager is not None:
+                if not res.get("pending_foreground") and self.backup_manager is not None:
                     self.backup_manager._last_auth_expired = False
                 st = self.get_backup_status()
                 st["login"] = res
+                st["pending_foreground"] = bool(res.get("pending_foreground"))
+                return st
+        except Exception as exc:
+            if hasattr(self.gdrive_client, "_last_login_error"):
+                self.gdrive_client._last_login_error = str(exc)
+            return self._err(exc)
+
+    def complete_pending_gdrive_login(self) -> dict[str, Any]:
+        try:
+            res = self.gdrive_client.complete_pending_login()
+            with self._lock:
+                if res.get("completed") and self.backup_manager is not None:
+                    self.backup_manager._last_auth_expired = False
+                st = self.get_backup_status()
+                st["login"] = res
+                st["completed"] = bool(res.get("completed"))
+                st["pending_foreground"] = bool(res.get("pending"))
+                if not res.get("ok") and res.get("error"):
+                    st["ok"] = False
+                    st["error"] = str(res["error"])
                 return st
         except Exception as exc:
             return self._err(exc)

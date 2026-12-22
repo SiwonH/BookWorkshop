@@ -234,6 +234,16 @@
     }
   }
 
+  function setLoginError(message) {
+    const msg = String(message || "").trim();
+    ["googleLoginErrorBox", "gdriveLoginErrorBox"].forEach((id) => {
+      const box = $(id);
+      if (!box) return;
+      box.textContent = msg;
+      box.classList.toggle("hidden", !msg);
+    });
+  }
+
   function renderStatus(res) {
     const statusBox = $("gdriveStatusLine");
     const loginBtn = $("gdriveLoginBtn");
@@ -264,6 +274,12 @@
           : "아직 클라우드 백업 기록 없음";
         statusBox.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ Google Drive 연결됨${who}</span>${pubTag} · 폴더: <code>${escapeHtml(st.remote_target)}</code> · ${lastTxt}`;
       }
+    }
+
+    if (st.signed_in && !st.auth_expired) {
+      setLoginError("");
+    } else if (st.last_login_error) {
+      setLoginError(st.last_login_error);
     }
 
     loginBtn?.classList.toggle("hidden", Boolean(st.signed_in) && !st.auth_expired);
@@ -374,13 +390,30 @@
     $("gdriveLoginBtn")?.addEventListener("click", async () => {
       const btn = $("gdriveLoginBtn");
       const publicPc = BW.state.appMode === "android" ? false : Boolean($("gdrivePublicPcChk")?.checked);
+      setLoginError("");
+      BW.state.gdriveLoginInProgress = true;
       if (btn) {
         btn.disabled = true;
         btn.textContent = "브라우저 로그인 대기 중…";
       }
       try {
         const res = await BW.api.callApi("login_gdrive", publicPc);
-        if (!res.ok) return showToast(res.error || "Google 로그인 실패", "error");
+        if (!res.ok) {
+          const errMsg = res.error || "Google 로그인 실패";
+          setLoginError(errMsg);
+          return showToast(errMsg, "error");
+        }
+        if (res.pending_foreground) {
+          BW.state.gdrivePendingForeground = true;
+          if (document.visibilityState === "visible") {
+            await BW.app?.syncGdriveAuthOnResume?.();
+          } else {
+            showToast("인증 코드를 받았습니다. 앱으로 돌아오면 자동으로 연결됩니다.", "info");
+          }
+          return;
+        }
+        BW.state.gdrivePendingForeground = false;
+        setLoginError("");
         renderStatus(res);
         showToast(
           publicPc
@@ -389,6 +422,7 @@
           "success"
         );
       } finally {
+        BW.state.gdriveLoginInProgress = false;
         if (btn) {
           btn.disabled = false;
           btn.textContent = "🔑 Google로 로그인";
@@ -582,5 +616,6 @@
     refresh,
     checkForUpdates,
     bindBackupEvents,
+    setLoginError,
   };
 })();
