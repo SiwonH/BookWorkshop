@@ -440,6 +440,7 @@ for (const rel of config.scripts) {
         self.assertIn("prepareAndroidOAuthAsset", app_gradle)
         self.assertIn("BUNDLED_APP_VERSION", app_gradle)
         self.assertIn("ANDROID_VERSION_CODE", app_gradle)
+        self.assertIn("debugKeystoreFile", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
 
@@ -463,6 +464,7 @@ for (const rel of config.scripts) {
         self.assertIn("CLIENT_SECRET_JSON", wf_yml)
         self.assertIn("ANDROID_KEYSTORE_BASE64", wf_yml)
         self.assertIn("OAUTH_ARG", wf_yml)
+        self.assertIn("KEYSTORE_ARG", wf_yml)
 
         nsc = (ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "network_security_config.xml").read_text(encoding="utf-8")
         self.assertIn("timestamp.digicert.com", nsc)

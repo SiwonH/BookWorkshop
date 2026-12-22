@@ -75,9 +75,25 @@ android {
         }
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ksProp = providers.gradleProperty("debugKeystoreFile").orNull
+            if (!ksProp.isNullOrBlank()) {
+                val ksFile = file(ksProp)
+                if (ksFile.isFile) {
+                    storeFile = ksFile
+                    storePassword = "android"
+                    keyAlias = "androiddebugkey"
+                    keyPassword = "android"
+                }
+            }
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = false

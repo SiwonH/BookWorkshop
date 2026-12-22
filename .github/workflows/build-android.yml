@@ -53,19 +53,20 @@ jobs:
             echo "OAuth client secret not set; building without bundled OAuth config."
           fi
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
-            echo "Fixed Android debug keystore installed for seamless in-app upgrades."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/debug.keystore"
+            echo "KEYSTORE_ARG=-PdebugKeystoreFile=$RUNNER_TEMP/debug.keystore" >> "$GITHUB_ENV"
+            echo "Fixed Android debug keystore configured for seamless in-app upgrades."
           else
+            echo "KEYSTORE_ARG=" >> "$GITHUB_ENV"
             echo "ANDROID_KEYSTORE_BASE64 not set; using ephemeral runner debug keystore."
           fi
 
       - name: Build Debug APK (Chaquopy)
-        run: gradle -p android assembleDebug --stacktrace -PchaquopyBuildPython="$(which python3)" $OAUTH_ARG
+        run: gradle -p android assembleDebug --stacktrace -PchaquopyBuildPython="$(which python3)" $OAUTH_ARG $KEYSTORE_ARG
 
       - name: Clean temporary secrets and keystore
         if: always()
-        run: rm -f "$RUNNER_TEMP/client_secret.json" "$HOME/.android/debug.keystore"
+        run: rm -f "$RUNNER_TEMP/client_secret.json" "$RUNNER_TEMP/debug.keystore"
 
       - name: Upload Android Debug APK artifact
         uses: actions/upload-artifact@v4
