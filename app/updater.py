@@ -685,8 +685,33 @@ def _ps_format_process_arg(arg: str) -> str:
     return _ps_single_quote(s)
 
 
+def clean_subprocess_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of env with PyInstaller onefile bootloader variables removed."""
+    source = os.environ if base_env is None else base_env
+    remove_exact = {"PYTHONHOME", "PYTHONPATH", "TCL_LIBRARY", "TK_LIBRARY"}
+    cleaned: dict[str, str] = {}
+    for key, val in source.items():
+        upper = key.upper()
+        if upper.startswith("_PYI_") or upper.startswith("_MEIPASS") or upper in remove_exact:
+            continue
+        cleaned[key] = val
+
+    meipass = str(getattr(sys, "_MEIPASS", "") or "").strip()
+    if meipass:
+        norm_mei = os.path.normcase(os.path.normpath(meipass))
+        for path_key in list(cleaned.keys()):
+            if path_key.upper() != "PATH":
+                continue
+            parts = [
+                part for part in cleaned[path_key].split(os.pathsep)
+                if part and os.path.normcase(os.path.normpath(part)) != norm_mei
+            ]
+            cleaned[path_key] = os.pathsep.join(parts)
+    return cleaned
+
+
 def _spawn_detached_ps1(script_path: Path) -> None:
-    kwargs: dict[str, Any] = {"close_fds": True}
+    kwargs: dict[str, Any] = {"close_fds": True, "env": clean_subprocess_env()}
     if sys.platform == "win32":
         kwargs["creationflags"] = (
             getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -720,7 +745,8 @@ def launch_windows_relaunch(target_exe: Path, pid: int, extra_args: list[str] | 
         f"  $p = Get-Process -Id {int(pid)} -ErrorAction Stop",
         "  $null = $p.WaitForExit(15000)",
         "} catch {}",
-        "Start-Sleep -Milliseconds 400",
+        "Start-Sleep -Milliseconds 600",
+        "Get-ChildItem Env: | Where-Object { $_.Name -like '_PYI_*' -or $_.Name -like '_MEIPASS*' } | Remove-Item -ErrorAction SilentlyContinue",
     ]
     if args:
         arg_expr = ", ".join(_ps_format_process_arg(a) for a in args)
@@ -754,7 +780,7 @@ def launch_windows_self_replace(staged_exe: Path, target_exe: Path, pid: int) ->
             f"  $p = Get-Process -Id {int(pid)} -ErrorAction Stop",
             "  $null = $p.WaitForExit(15000)",
             "} catch {}",
-            "Start-Sleep -Milliseconds 400",
+            "Start-Sleep -Milliseconds 600",
             "if (Test-Path -LiteralPath $target) {",
             "  try { Copy-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop } catch {}",
             "}",
@@ -766,6 +792,7 @@ def launch_windows_self_replace(staged_exe: Path, target_exe: Path, pid: int) ->
             "    Start-Sleep -Milliseconds 500",
             "  }",
             "}",
+            "Get-ChildItem Env: | Where-Object { $_.Name -like '_PYI_*' -or $_.Name -like '_MEIPASS*' } | Remove-Item -ErrorAction SilentlyContinue",
             "Start-Process -FilePath $target -WorkingDirectory $workDir",
             "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
         ]

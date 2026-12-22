@@ -988,6 +988,73 @@ class TestPhase5Features(unittest.TestCase):
             finally:
                 api.shutdown()
 
+    def test_clean_subprocess_env_and_ps1_strip_pyinstaller_vars(self) -> None:
+        import os
+        from unittest.mock import patch
+        from app.updater import (
+            clean_subprocess_env,
+            launch_windows_relaunch,
+            launch_windows_self_replace,
+        )
+
+        dead_mei = str(Path(tempfile.gettempdir()) / "_MEI0000dead")
+        poisoned = {
+            "SYSTEMROOT": r"C:\Windows",
+            "PATH": os.pathsep.join([dead_mei, r"C:\Windows\System32"]),
+            "_MEIPASS": dead_mei,
+            "_MEIPASS2": dead_mei,
+            "_PYI_APPLICATION_HOME_DIR": dead_mei,
+            "_PYI_ARCHIVE_FILE": r"D:\BookWorkshop.exe",
+            "_PYI_PARENT_PROCESS_LEVEL": "1",
+            "_PYI_SPLASH_IPC": "1234",
+            "PYTHONHOME": dead_mei,
+            "PYTHONPATH": dead_mei,
+            "TCL_LIBRARY": dead_mei,
+            "TK_LIBRARY": dead_mei,
+            "MY_KEEP_VAR": "ok",
+        }
+        with patch.object(sys, "_MEIPASS", dead_mei, create=True):
+            cleaned = clean_subprocess_env(poisoned)
+
+        for bad_key in (
+            "_MEIPASS",
+            "_MEIPASS2",
+            "_PYI_APPLICATION_HOME_DIR",
+            "_PYI_ARCHIVE_FILE",
+            "_PYI_PARENT_PROCESS_LEVEL",
+            "_PYI_SPLASH_IPC",
+            "PYTHONHOME",
+            "PYTHONPATH",
+            "TCL_LIBRARY",
+            "TK_LIBRARY",
+        ):
+            self.assertNotIn(bad_key, cleaned)
+        self.assertEqual(cleaned["SYSTEMROOT"], r"C:\Windows")
+        self.assertEqual(cleaned["MY_KEEP_VAR"], "ok")
+        self.assertEqual(cleaned["PATH"], r"C:\Windows\System32")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            fake_exe = tmp_dir / "BookWorkshop.exe"
+            fake_exe.write_bytes(b"MZ" + b"\x00" * 64)
+            fake_staged = tmp_dir / "BookWorkshop.exe.new"
+            fake_staged.write_bytes(b"MZ" + b"\x00" * 64)
+
+            with patch("app.updater._spawn_detached_ps1") as mock_spawn:
+                ps1_relaunch = launch_windows_relaunch(fake_exe, 999999)
+                ps1_replace = launch_windows_self_replace(fake_staged, fake_exe, 999999)
+                self.assertEqual(mock_spawn.call_count, 2)
+                try:
+                    for script in (ps1_relaunch, ps1_replace):
+                        body = script.read_text(encoding="utf-8-sig")
+                        self.assertIn("_PYI_*", body)
+                        self.assertIn("_MEIPASS*", body)
+                        self.assertIn("Remove-Item -ErrorAction SilentlyContinue", body)
+                        self.assertIn("Start-Sleep -Milliseconds 600", body)
+                finally:
+                    ps1_relaunch.unlink(missing_ok=True)
+                    ps1_replace.unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

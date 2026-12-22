@@ -60,6 +60,7 @@ from app.replay_store import ReplayStore
 from app.timestamp_proof import create_daily_proof, list_daily_proofs
 from app.updater import (
     check_github_update,
+    clean_subprocess_env,
     default_bundles_dir,
     download_and_install_bundle,
     download_and_stage_apk,
@@ -1589,7 +1590,7 @@ class WorkshopAPI:
                     str(global_dir),
                 ]
             )
-            kwargs: dict[str, Any] = {"close_fds": True}
+            kwargs: dict[str, Any] = {"close_fds": True, "env": clean_subprocess_env()}
             if sys.platform == "win32":
                 kwargs["creationflags"] = (
                     getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
