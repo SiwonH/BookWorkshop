@@ -43,6 +43,10 @@ import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        const val ACTION_OAUTH_RETURN = "com.bookworkshop.android.ACTION_OAUTH_RETURN"
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val workerExecutor: ExecutorService = Executors.newFixedThreadPool(4)
 
@@ -529,6 +533,28 @@ class MainActivity : AppCompatActivity() {
                 // Ignore if no browser is available on the device
             }
         }
+    }
+
+    private fun notifyWebAuthResume() {
+        mainHandler.post {
+            webView?.evaluateJavascript(
+                "window.BW && window.BW.app && window.BW.app.syncGdriveAuthOnResume && window.BW.app.syncGdriveAuthOnResume();",
+                null,
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == ACTION_OAUTH_RETURN || intent.data?.scheme == "bookworkshop") {
+            notifyWebAuthResume()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        notifyWebAuthResume()
     }
 
     override fun onPause() {

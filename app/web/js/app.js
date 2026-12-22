@@ -1151,13 +1151,31 @@
         showToast(boot.bg_backup_notice, "error");
       }
       const gstat = boot.gdrive_status || {};
-      const needLogin = Boolean(gstat.oauth_configured && !gstat.signed_in);
+      let signedIn = Boolean(gstat.signed_in);
+      let loginErr = String(gstat.last_login_error || "");
+      if (gstat.oauth_configured && !signedIn && gstat.pending_login) {
+        const doneRes = await BW.api.callApi("complete_pending_gdrive_login");
+        if (doneRes && doneRes.status && doneRes.status.signed_in) {
+          signedIn = true;
+          loginErr = "";
+          BW.backup?.setLoginError?.("");
+          await BW.backup?.refresh?.();
+          showToast("Google Drive 계정이 연결되었습니다.", "success");
+          if (!BW.state.hasBook) {
+            $("bookModal")?.classList.remove("hidden");
+            await _loadRemoteBooks();
+          }
+        } else if (doneRes && !doneRes.ok && doneRes.error) {
+          loginErr = String(doneRes.error);
+        }
+      }
+      const needLogin = Boolean(gstat.oauth_configured && !signedIn);
       if (needLogin) {
         if ($("startupPublicPcChk")) {
           $("startupPublicPcChk").checked = boot.app_mode === "guest";
         }
-        if (gstat.last_login_error) {
-          BW.backup?.setLoginError?.(gstat.last_login_error);
+        if (loginErr) {
+          BW.backup?.setLoginError?.(loginErr);
         }
         $("bookModal")?.classList.add("hidden");
         $("googleLoginModal")?.classList.remove("hidden");

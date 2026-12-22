@@ -119,7 +119,11 @@ class WorkshopAPI:
         self._android_restart_cb = android_restart_cb
         self._android_install_apk_cb = android_install_apk_cb
         self.gdrive_auth = GDriveAuthStore(self.app_state.global_dir, ephemeral=(self.app_mode == "guest"))
-        self.gdrive_client = GDriveClient(self.gdrive_auth, browser_opener=browser_opener)
+        self.gdrive_client = GDriveClient(
+            self.gdrive_auth,
+            browser_opener=browser_opener,
+            return_deep_link=("bookworkshop://oauth-return" if self.app_mode == "android" else ""),
+        )
         if self.app_mode == "test" and not self.app_state.state_path.is_file():
             self.app_state.update(
                 backup_remote="BookWorkshop_Backup_Test",

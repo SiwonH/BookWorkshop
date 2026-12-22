@@ -1201,6 +1201,62 @@ class TestPhase5Features(unittest.TestCase):
             finally:
                 api.shutdown()
 
+        # Case 4: Android deep-link return HTML + disk-persisted pending OAuth surviving full restart
+        with tempfile.TemporaryDirectory() as tmp:
+            global_dir = Path(tmp) / "global"
+            books_dir = Path(tmp) / "books"
+            captured = {}
+            api1 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, app_mode="android", snapshot_delay=0.05)
+            try:
+                self.assertEqual(api1.gdrive_client._return_deep_link, "bookworkshop://oauth-return")
+                api1.save_gdrive_oauth_client("cid_4", "csec_4")
+
+                def _offline_http(req, timeout=60.0):
+                    raise urllib.error.URLError("Network is unreachable")
+
+                def _browser_android(url: str) -> None:
+                    def _run() -> None:
+                        status, body = _hit_callback(url)
+                        captured["status"] = status
+                        captured["body"] = body
+                    t = threading.Thread(target=_run, daemon=True)
+                    captured["thread"] = t
+                    t.start()
+
+                api1.gdrive_client._http_opener = _offline_http
+                api1.gdrive_client._browser_opener = _browser_android
+                first = api1.login_gdrive(False)
+                captured["thread"].join(timeout=5.0)
+                self.assertTrue(first["ok"] and first["pending_foreground"], first)
+                body_html = str(captured["body"])
+                self.assertIn("bookworkshop://oauth-return?status=pending", body_html)
+                self.assertIn("window.location.href", body_html)
+                self.assertIn("BookWorkshop으로 돌아가기", body_html)
+                self.assertTrue((global_dir / "gdrive_pending_oauth.json").is_file())
+            finally:
+                api1.shutdown()
+
+            # Simulate force-close & relaunch with a brand-new WorkshopAPI instance
+            api2 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, app_mode="android", snapshot_delay=0.05)
+            try:
+                boot2 = api2.get_bootstrap()
+                self.assertTrue(boot2["gdrive_status"]["pending_login"])
+                self.assertFalse(boot2["gdrive_status"]["signed_in"])
+
+                def _online_http(req, timeout=60.0):
+                    if "oauth2.googleapis.com/token" in req.full_url:
+                        return _FakeResp(json.dumps({"access_token": "tok_4", "refresh_token": "ref_4", "expires_in": 3600}).encode("utf-8"))
+                    return _FakeResp(json.dumps({"email": "relaunch@example.com"}).encode("utf-8"))
+
+                api2.gdrive_client._http_opener = _online_http
+                done = api2.complete_pending_gdrive_login()
+                self.assertTrue(done["ok"] and done["completed"] and done["status"]["signed_in"], done)
+                self.assertEqual(done["status"]["email"], "relaunch@example.com")
+                self.assertTrue((global_dir / "gdrive_token.json").is_file())
+                self.assertFalse((global_dir / "gdrive_pending_oauth.json").exists())
+            finally:
+                api2.shutdown()
+
 
 if __name__ == "__main__":
     unittest.main()

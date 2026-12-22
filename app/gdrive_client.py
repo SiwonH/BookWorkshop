@@ -88,6 +88,7 @@ class GDriveAuthStore:
         self.global_dir = Path(global_dir).resolve()
         self.client_path = self.global_dir / "gdrive_oauth_client.json"
         self.token_path = self.global_dir / "gdrive_token.json"
+        self.pending_oauth_path = self.global_dir / "gdrive_pending_oauth.json"
         self.ephemeral = bool(ephemeral)
         self._public_pc_mode = bool(ephemeral)
         self._memory_token: dict[str, Any] | None = None
@@ -172,6 +173,7 @@ class GDriveAuthStore:
             else:
                 self.global_dir.mkdir(parents=True, exist_ok=True)
                 self.token_path.write_text(json.dumps(copy_tok, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.clear_pending_oauth()
             return dict(copy_tok)
 
     def clear_token(self) -> None:
@@ -180,6 +182,50 @@ class GDriveAuthStore:
             self._public_pc_mode = bool(self.ephemeral)
             try:
                 self.token_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            self.clear_pending_oauth()
+
+    def save_pending_oauth(self, pending: dict[str, Any]) -> None:
+        with self._lock:
+            if self.ephemeral:
+                return
+            self.global_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = self.pending_oauth_path.with_name(f"{self.pending_oauth_path.name}.tmp_{os.getpid()}")
+            try:
+                tmp_path.write_text(json.dumps(dict(pending), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp_path, self.pending_oauth_path)
+            finally:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def load_pending_oauth(self, *, max_age_sec: float = 180.0) -> dict[str, Any] | None:
+        with self._lock:
+            if self.ephemeral or not self.pending_oauth_path.is_file():
+                return None
+            try:
+                data = json.loads(self.pending_oauth_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                self.clear_pending_oauth()
+                return None
+            if not isinstance(data, dict):
+                self.clear_pending_oauth()
+                return None
+            if not (data.get("code") and data.get("verifier") and data.get("redirect_uri")):
+                self.clear_pending_oauth()
+                return None
+            created_at = float(data.get("created_at") or 0.0)
+            if (time.time() - created_at) >= float(max_age_sec):
+                self.clear_pending_oauth()
+                return None
+            return dict(data)
+
+    def clear_pending_oauth(self) -> None:
+        with self._lock:
+            try:
+                self.pending_oauth_path.unlink(missing_ok=True)
             except OSError:
                 pass
 
@@ -201,10 +247,12 @@ class GDriveClient:
         *,
         http_opener: Callable[..., Any] | None = None,
         browser_opener: Callable[[str], Any] | None = None,
+        return_deep_link: str = "",
     ) -> None:
         self.auth_store = auth_store
         self._http_opener = http_opener or urllib.request.urlopen
         self._browser_opener = browser_opener or webbrowser.open
+        self._return_deep_link = str(return_deep_link or "").strip()
         self._token_lock = threading.RLock()
         self._folder_cache: dict[tuple[str, ...], str] = {}
         self._pending_oauth: dict[str, Any] | None = None
@@ -216,11 +264,15 @@ class GDriveClient:
         with self._token_lock:
             pending = self._pending_oauth
             if not pending:
+                pending = self.auth_store.load_pending_oauth(max_age_sec=180.0)
+                self._pending_oauth = pending
+            if not pending:
                 return False
             created_at = float(pending.get("created_at") or 0.0)
             if (time.time() - created_at) < 180.0:
                 return True
             self._pending_oauth = None
+            self.auth_store.clear_pending_oauth()
             return False
 
     def status_info(self) -> dict[str, Any]:
@@ -397,6 +449,7 @@ class GDriveClient:
         with self._token_lock:
             self._folder_cache.clear()
             self._pending_oauth = None
+            self.auth_store.clear_pending_oauth()
             self._last_login_error = ""
         return {"ok": True, "email": saved.get("email", ""), "public_pc_mode": bool(saved.get("public_pc_mode"))}
 
@@ -405,6 +458,7 @@ class GDriveClient:
         with self._token_lock:
             if self.auth_store.is_signed_in():
                 self._pending_oauth = None
+                self.auth_store.clear_pending_oauth()
                 self._last_login_error = ""
                 return {
                     "ok": True,
@@ -453,6 +507,7 @@ class GDriveClient:
                 }
             with self._token_lock:
                 self._pending_oauth = None
+                self.auth_store.clear_pending_oauth()
                 self._last_login_error = str(exc)
                 err_msg = self._last_login_error
             return {
@@ -489,6 +544,7 @@ class GDriveClient:
                 prev_cancel.set()
             self._active_login_cancel = cancel_event
             self._pending_oauth = None
+            self.auth_store.clear_pending_oauth()
             self._last_login_error = ""
 
         class _CallbackServer(ThreadingHTTPServer):
@@ -497,6 +553,25 @@ class GDriveClient:
 
         redirect_uri_holder = [""]
         client_ref = self
+
+        def _return_markup(status_tag: str, *, auto_redirect: bool) -> str:
+            if not client_ref._return_deep_link:
+                return ""
+            deep_url = f"{client_ref._return_deep_link}?status={urllib.parse.quote(status_tag)}"
+            redirect_script = (
+                f"<script>setTimeout(function(){{ window.location.href = {json.dumps(deep_url)}; }}, 150);</script>"
+                "<p style='font-size:13px;color:#666;'>자동으로 이동하지 않으면 위 버튼을 눌러 주세요.</p>"
+                if auto_redirect
+                else ""
+            )
+            return (
+                "<p style='margin:24px 0;'>"
+                f"<a href='{html.escape(deep_url, quote=True)}' "
+                "style='display:inline-block;padding:14px 26px;background:#e06c88;color:#ffffff;"
+                "text-decoration:none;border-radius:12px;font-size:16px;font-weight:700;'>"
+                "BookWorkshop으로 돌아가기</a></p>"
+                f"{redirect_script}"
+            )
 
         class _CallbackHandler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
@@ -529,7 +604,11 @@ class GDriveClient:
 
                 with cb_lock:
                     if handled[0]:
-                        already_msg = "<h2>처리 중이거나 완료되었습니다</h2><p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
+                        already_msg = (
+                            "<h2>처리 중이거나 완료되었습니다</h2>"
+                            "<p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
+                            + _return_markup("ok", auto_redirect=True)
+                        )
                         self._send_html(200, already_msg)
                         return
                     handled[0] = True
@@ -547,6 +626,7 @@ class GDriveClient:
                         "<h2>Google 로그인 실패</h2>"
                         f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
                         "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                        + _return_markup("error", auto_redirect=False)
                     )
                     self._send_html(200, inner)
                     done_event.set()
@@ -561,6 +641,7 @@ class GDriveClient:
                         "<h2>Google 로그인 실패</h2>"
                         f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
                         "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                        + _return_markup("error", auto_redirect=False)
                     )
                     self._send_html(200, inner)
                     done_event.set()
@@ -575,6 +656,7 @@ class GDriveClient:
                         "<h2>Google 로그인 실패</h2>"
                         f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
                         "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                        + _return_markup("error", auto_redirect=False)
                     )
                     self._send_html(200, inner)
                     done_event.set()
@@ -595,22 +677,26 @@ class GDriveClient:
                         "<h2>✓ Google 로그인이 완료되었습니다</h2>"
                         f"{email_txt}"
                         "<p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
+                        + _return_markup("ok", auto_redirect=True)
                     )
                 except Exception as exc:
                     if _is_network_transport_error(exc):
+                        pending_payload = {
+                            "code": code,
+                            "verifier": verifier,
+                            "redirect_uri": redirect_uri_holder[0],
+                            "public_pc_mode": bool(public_pc_mode),
+                            "created_at": time.time(),
+                        }
                         with client_ref._token_lock:
-                            client_ref._pending_oauth = {
-                                "code": code,
-                                "verifier": verifier,
-                                "redirect_uri": redirect_uri_holder[0],
-                                "public_pc_mode": bool(public_pc_mode),
-                                "created_at": time.time(),
-                            }
+                            client_ref._pending_oauth = pending_payload
+                            client_ref.auth_store.save_pending_oauth(pending_payload)
                         outcome["pending_foreground"] = True
                         outcome["network_hint"] = str(exc)
                         inner = (
                             "<h2>인증 코드를 받았습니다</h2>"
                             "<p>이 브라우저 창을 닫고 BookWorkshop 앱으로 돌아가면 Google Drive 연결이 자동으로 마무리됩니다.</p>"
+                            + _return_markup("pending", auto_redirect=True)
                         )
                     else:
                         err_msg = str(exc)
@@ -621,6 +707,7 @@ class GDriveClient:
                             "<h2>Google 로그인 실패</h2>"
                             f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
                             "<p>이 브라우저 창을 닫고 BookWorkshop에서 오류 내용을 확인한 뒤 다시 시도해 주세요.</p>"
+                            + _return_markup("error", auto_redirect=False)
                         )
 
                 self._send_html(200, inner)
@@ -705,6 +792,7 @@ class GDriveClient:
         with self._token_lock:
             self._folder_cache.clear()
             self._pending_oauth = None
+            self.auth_store.clear_pending_oauth()
             self._last_login_error = ""
         return {"ok": True}
 

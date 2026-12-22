@@ -264,21 +264,8 @@ const mockBoot = {
 };
 
 const errors = [];
-const sandbox = {
-  console: { log() {}, warn() {}, error: (...a) => errors.push(a.join(" ")) },
-  document: mockDocument,
-  Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
-  NodeFilter: { SHOW_TEXT: 4 },
-  setTimeout, clearTimeout, setInterval, clearInterval,
-  requestAnimationFrame: (fn) => { fn(); return 0; },
-  matchMedia: () => ({ matches: true, addEventListener() {} }),
-  getSelection: () => null,
-  atob: globalThis.atob,
-  TextDecoder: globalThis.TextDecoder,
-  Uint8Array: globalThis.Uint8Array,
-  Event: class { constructor(t) { this.type = t; } },
-  // Android host ONLY — NO window.pywebview!
-  BookWorkshopAndroid: {
+function makeAndroidHost(targetBox) {
+  return {
     invoke(reqId, method, argsJson) {
       invoked.push(method);
       let resp = { ok: true };
@@ -323,10 +310,28 @@ const sandbox = {
         };
       }
       const b64 = Buffer.from(JSON.stringify(resp), "utf8").toString("base64");
-      setTimeout(() => sandbox.BW._onAndroidResultBase64(reqId, b64), 5);
+      setTimeout(() => targetBox.current?.BW?._onAndroidResultBase64?.(reqId, b64), 5);
     },
-  },
+  };
+}
+const box1 = { current: null };
+const sandbox = {
+  console: { log() {}, warn() {}, error: (...a) => errors.push(a.join(" ")) },
+  document: mockDocument,
+  Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  NodeFilter: { SHOW_TEXT: 4 },
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  requestAnimationFrame: (fn) => { fn(); return 0; },
+  matchMedia: () => ({ matches: true, addEventListener() {} }),
+  getSelection: () => null,
+  atob: globalThis.atob,
+  TextDecoder: globalThis.TextDecoder,
+  Uint8Array: globalThis.Uint8Array,
+  Event: class { constructor(t) { this.type = t; } },
+  // Android host ONLY — NO window.pywebview!
+  BookWorkshopAndroid: makeAndroidHost(box1),
 };
+box1.current = sandbox;
 sandbox.window = sandbox;
 sandbox.window.addEventListener = () => {};
 sandbox.window.removeEventListener = () => {};
@@ -389,6 +394,29 @@ for (const rel of config.scripts) {
   const backToWrite = sandbox.BW.state.activeView === "write";
   const backNothingLeft = sandbox.BW.app.handleAndroidBack();
 
+  // Cold-start auto-completion test when disk-persisted pending_login exists
+  const prevInvokedLen = invoked.length;
+  mockBoot.gdrive_status.pending_login = true;
+  byId.googleLoginModal.classList.add("hidden");
+  const docListeners2 = {};
+  const mockDocument2 = { ...mockDocument, addEventListener: (t, fn) => { (docListeners2[t] = docListeners2[t] || []).push(fn); } };
+  const box2 = { current: null };
+  const sandbox2 = { ...sandbox, document: mockDocument2, BookWorkshopAndroid: makeAndroidHost(box2) };
+  delete sandbox2.BW;
+  sandbox2.window = sandbox2;
+  sandbox2.window.addEventListener = () => {};
+  sandbox2.window.removeEventListener = () => {};
+  box2.current = sandbox2;
+  const ctx2 = vm.createContext(sandbox2);
+  for (const rel of config.scripts) {
+    const code = fs.readFileSync(path.join(config.webDir, rel), "utf8");
+    vm.runInContext(code, ctx2, { filename: rel });
+  }
+  for (const fn of docListeners2["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 520));
+  const startupPendingCompleted = invoked.slice(prevInvokedLen).includes("complete_pending_gdrive_login") && byId.googleLoginModal.classList.contains("hidden");
+  mockBoot.gdrive_status.pending_login = false;
+
   process.stdout.write(JSON.stringify({
     errors,
     platform: sandbox.BW.platform,
@@ -399,6 +427,7 @@ for (const rel of config.scripts) {
     loginModalStillOpenAfterFail,
     resumeCompletedClosedModal,
     resumeInvoked,
+    startupPendingCompleted,
     backClosedLoginModal,
     loginModalHiddenAfterBack,
     backClosedModal,
@@ -442,6 +471,7 @@ for (const rel of config.scripts) {
             self.assertTrue(data["loginModalStillOpenAfterFail"])
             self.assertTrue(data["resumeCompletedClosedModal"])
             self.assertTrue(data["resumeInvoked"])
+            self.assertTrue(data["startupPendingCompleted"])
             self.assertTrue(data["backClosedLoginModal"])
             self.assertTrue(data["loginModalHiddenAfterBack"])
             self.assertTrue(data["backClosedModal"])
@@ -467,6 +497,7 @@ for (const rel of config.scripts) {
             ANDROID_DIR / "app" / "proguard-rules.pro",
             ANDROID_DIR / "app" / "src" / "main" / "AndroidManifest.xml",
             ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "MainActivity.kt",
+            ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "OAuthReturnActivity.kt",
             ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "network_security_config.xml",
             ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "file_paths.xml",
             ANDROID_DIR / "app" / "src" / "main" / "res" / "values" / "strings.xml",
@@ -493,12 +524,23 @@ for (const rel of config.scripts) {
         self.assertIn("BUNDLED_APP_VERSION", app_gradle)
         self.assertIn("ANDROID_VERSION_CODE", app_gradle)
         self.assertIn("debugKeystoreFile", app_gradle)
+        self.assertIn("val androidBuildVersionCode = 5", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
 
         manifest_xml = (ANDROID_DIR / "app" / "src" / "main" / "AndroidManifest.xml").read_text(encoding="utf-8")
         self.assertIn("REQUEST_INSTALL_PACKAGES", manifest_xml)
         self.assertIn("androidx.core.content.FileProvider", manifest_xml)
+        self.assertIn("OAuthReturnActivity", manifest_xml)
+        self.assertIn("bookworkshop", manifest_xml)
+        self.assertIn("oauth-return", manifest_xml)
+        self.assertIn("singleTop", manifest_xml)
+
+        oauth_kt = (
+            ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "OAuthReturnActivity.kt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("FLAG_ACTIVITY_CLEAR_TOP", oauth_kt)
+        self.assertIn("FLAG_ACTIVITY_SINGLE_TOP", oauth_kt)
 
         main_kt = (
             ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "MainActivity.kt"
@@ -511,6 +553,10 @@ for (const rel of config.scripts) {
         self.assertIn("InternalStoragePathHandler", main_kt)
         self.assertIn("AndroidAppUpdater", main_kt)
         self.assertIn("BuildConfig.BUNDLED_APP_VERSION", main_kt)
+        self.assertIn("onNewIntent", main_kt)
+        self.assertIn("onResume", main_kt)
+        self.assertIn("ACTION_OAUTH_RETURN", main_kt)
+        self.assertIn("syncGdriveAuthOnResume", main_kt)
 
         wf_yml = (ROOT_DIR / ".github" / "workflows" / "build-android.yml").read_text(encoding="utf-8")
         self.assertIn("CLIENT_SECRET_JSON", wf_yml)
