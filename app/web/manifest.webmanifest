@@ -1,0 +1,18 @@
+{
+  "name": "BookWorkshop",
+  "short_name": "BookWorkshop",
+  "description": "원고 집필 · 타임랩스 저널 · AI 미사용 증명 공방",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#FAF6F7",
+  "theme_color": "#FAF6F7",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

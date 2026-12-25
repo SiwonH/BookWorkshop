@@ -348,6 +348,8 @@ class AppStateStore:
             "tsa_urls": list(DEFAULT_TSA_URLS),
             "github_repo": DEFAULT_GITHUB_REPO,
             "auto_check_updates": True,
+            "client_mode": "local",
+            "server_url": "",
             "global_editor_prefs": {
                 "font_family": '"Noto Serif KR","Nanum Myeongjo","Batang",serif',
                 "font_size": 19.0,
@@ -377,6 +379,9 @@ class AppStateStore:
                 state["last_scene_by_book"] = {}
             if not isinstance(state.get("tsa_urls"), list) or not state["tsa_urls"]:
                 state["tsa_urls"] = list(DEFAULT_TSA_URLS)
+            if state.get("client_mode") not in ("local", "server"):
+                state["client_mode"] = "local"
+            state["server_url"] = str(state.get("server_url") or "").strip()
             return state
 
     def save(self, state: dict[str, Any]) -> dict[str, Any]:

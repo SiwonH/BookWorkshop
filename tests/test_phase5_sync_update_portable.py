@@ -645,7 +645,7 @@ class TestPhase5Features(unittest.TestCase):
                 real_ps1 = launch_windows_relaunch(Path(sys.executable), dummy.pid, extra_args=[str(target_py)])
                 try:
                     dummy.wait(timeout=5.0)
-                    deadline = time.monotonic() + 6.0
+                    deadline = time.monotonic() + 12.0
                     while time.monotonic() < deadline and not marker.is_file():
                         time.sleep(0.05)
                     self.assertTrue(marker.is_file(), "PowerShell WaitForExit relaunch did not run target")

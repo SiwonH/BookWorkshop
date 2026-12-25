@@ -111,6 +111,177 @@
     );
   }
 
+  function isAndroidShell() {
+    return Boolean(
+      window.BookWorkshopAndroidShell &&
+      typeof window.BookWorkshopAndroidShell.setServerConfig === "function"
+    );
+  }
+
+  function isDesktopShell() {
+    return Boolean(
+      window.pywebview &&
+      window.pywebview.api &&
+      typeof window.pywebview.api.switch_to_local_mode === "function"
+    );
+  }
+
+  function isWebServerHost() {
+    if (isAndroidHost()) return false;
+    const loc = typeof window.location === "object" ? window.location : null;
+    if (!loc || (loc.protocol !== "http:" && loc.protocol !== "https:")) return false;
+    if (loc.hostname === "appassets.androidplatform.net") return false;
+    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.get_bootstrap === "function") {
+      return false;
+    }
+    return true;
+  }
+
+  let memClientId = "";
+  function getDeviceId() {
+    try {
+      if (typeof localStorage !== "undefined" && localStorage) {
+        let existing = localStorage.getItem("bw_client_id");
+        if (!existing) {
+          const rand = (typeof crypto !== "undefined" && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+          existing = `bw_${rand}`;
+          localStorage.setItem("bw_client_id", existing);
+        }
+        return existing;
+      }
+    } catch (_err) {
+      // Fallback to in-memory ID below
+    }
+    if (!memClientId) {
+      memClientId = `bw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return memClientId;
+  }
+
+  function getDeviceLabel() {
+    if (isAndroidHost() || isAndroidShell()) return "Android 앱";
+    if (isDesktopShell()) return "PC 앱 (Windows)";
+    const ua = String((typeof navigator !== "undefined" && navigator.userAgent) || "").toLowerCase();
+    if (ua.includes("android")) return "Android 브라우저";
+    if (ua.includes("iphone") || ua.includes("ipad") || ua.includes("ipod")) return "iOS 브라우저";
+    if (ua.includes("windows")) return "Windows 브라우저";
+    if (ua.includes("macintosh") || ua.includes("mac os")) return "macOS 브라우저";
+    return "웹 브라우저";
+  }
+
+  BW.device = {
+    getId: getDeviceId,
+    getLabel: getDeviceLabel,
+  };
+
+  BW.shell = {
+    isAndroidShell,
+    isDesktopShell,
+    async getInfo() {
+      if (isAndroidShell()) {
+        try {
+          const raw = window.BookWorkshopAndroidShell.getShellInfo();
+          const parsed = JSON.parse(String(raw || "{}"));
+          return { ok: true, kind: "android", ...parsed };
+        } catch (_err) {
+          return { ok: true, kind: "android", client_mode: isWebServerHost() ? "server" : "local", server_url: "" };
+        }
+      }
+      if (isDesktopShell()) {
+        try {
+          const info = await window.pywebview.api.get_shell_info();
+          return { ok: true, kind: "desktop", ...(info || {}) };
+        } catch (_err) {
+          return { ok: true, kind: "desktop", client_mode: "server", server_url: "" };
+        }
+      }
+      return {
+        ok: true,
+        kind: "browser",
+        client_mode: isWebServerHost() ? "server" : "local",
+        server_url: "",
+      };
+    },
+    async setServerConfig(mode, url = "") {
+      if (isAndroidShell()) {
+        return { ok: Boolean(window.BookWorkshopAndroidShell.setServerConfig(String(mode || "local"), String(url || ""))) };
+      }
+      if (isDesktopShell()) {
+        if (String(mode) === "local") {
+          return await window.pywebview.api.switch_to_local_mode();
+        }
+        return await window.pywebview.api.set_server_url(String(url || ""));
+      }
+      return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
+    },
+    async switchToLocalMode() {
+      if (isAndroidShell()) {
+        return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalMode()) };
+      }
+      if (isDesktopShell()) {
+        return await window.pywebview.api.switch_to_local_mode();
+      }
+      return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
+    },
+  };
+
+  function triggerBrowserDownload(url, filename = "") {
+    try {
+      if (typeof document === "undefined" || !url) return false;
+      const a = document.createElement("a");
+      a.href = String(url);
+      if (filename) a.download = String(filename);
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        try { a.remove(); } catch (_err) {}
+      }, 200);
+      return true;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  async function invokeWebServerApi(method, args) {
+    if (typeof fetch !== "function") {
+      return { ok: false, network_error: true, error: "fetch API를 사용할 수 없는 환경입니다." };
+    }
+    try {
+      const resp = await fetch("/api/call", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: String(method), args: Array.isArray(args) ? args : [] }),
+      });
+      if (resp.status === 401) {
+        try {
+          if (window.location && typeof window.location.replace === "function") {
+            window.location.replace("/login");
+          }
+        } catch (_err) {}
+        return { ok: false, auth_required: true, error: "로그인이 필요합니다." };
+      }
+      const parsed = await resp.json().catch(() => null);
+      if (!parsed || typeof parsed !== "object") {
+        return { ok: false, error: `서버 응답 오류 (HTTP ${resp.status})` };
+      }
+      if (method === "open_path_in_explorer" && parsed.ok && parsed.download_url) {
+        triggerBrowserDownload(parsed.download_url, parsed.filename || "");
+      }
+      return parsed;
+    } catch (_err) {
+      return {
+        ok: false,
+        network_error: true,
+        error: "서버에 연결할 수 없습니다 (오프라인 상태).",
+      };
+    }
+  }
+
   function decodeBase64Utf8(b64) {
     const bin = atob(String(b64 || ""));
     const bytes = new Uint8Array(bin.length);
@@ -171,9 +342,19 @@
     });
   }
 
-  BW.platform = isAndroidHost() ? "android" : "desktop";
+  BW.platform = isAndroidHost() ? "android" : (isWebServerHost() ? "web" : "desktop");
   if (isAndroidHost() && typeof document !== "undefined" && document.body && document.body.classList) {
     document.body.classList.add("platform-android");
+  } else if (BW.platform === "web" && typeof document !== "undefined" && document.body && document.body.classList) {
+    document.body.classList.add("platform-web");
+    if (isAndroidShell()) {
+      document.body.classList.add("platform-android", "platform-android-shell");
+    }
+  }
+  if (BW.platform === "web" && typeof window.addEventListener === "function" && typeof navigator !== "undefined" && navigator.serviceWorker && typeof navigator.serviceWorker.register === "function") {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").catch(() => {});
+    });
   }
   BW._onAndroidResult = (reqId, jsonStr) => resolveAndroidRequest(reqId, jsonStr);
   BW._onAndroidImeChanged = (isOpen) => {
@@ -186,14 +367,22 @@
   BW.android = {
     hideKeyboard() {
       try {
-        window.BookWorkshopAndroid?.hideKeyboard?.();
+        if (window.BookWorkshopAndroid?.hideKeyboard) {
+          window.BookWorkshopAndroid.hideKeyboard();
+        } else {
+          window.BookWorkshopAndroidShell?.hideKeyboard?.();
+        }
       } catch (_err) {
         // Ignore on desktop or older WebViews
       }
     },
     setSystemBarColor(hex, isDark) {
       try {
-        window.BookWorkshopAndroid?.setSystemBarColor?.(String(hex || ""), Boolean(isDark));
+        if (window.BookWorkshopAndroid?.setSystemBarColor) {
+          window.BookWorkshopAndroid.setSystemBarColor(String(hex || ""), Boolean(isDark));
+        } else {
+          window.BookWorkshopAndroidShell?.setSystemBarColor?.(String(hex || ""), Boolean(isDark));
+        }
       } catch (_err) {
         // Ignore on desktop or older WebViews
       }
@@ -217,6 +406,10 @@
       BW.platform = "android";
       return true;
     }
+    if (isWebServerHost()) {
+      BW.platform = "web";
+      return true;
+    }
     return Boolean(
       window.pywebview &&
       window.pywebview.api &&
@@ -231,6 +424,13 @@
         document.body.classList.add("platform-android");
       }
       return Promise.resolve({ __android: true });
+    }
+    if (isWebServerHost()) {
+      BW.platform = "web";
+      if (typeof document !== "undefined" && document.body && document.body.classList) {
+        document.body.classList.add("platform-web");
+      }
+      return Promise.resolve({ __web: true });
     }
     if (isBridgeReady()) {
       return Promise.resolve(window.pywebview.api);
@@ -281,9 +481,16 @@
         BW.platform = "android";
         return await invokeAndroidApi(method, args);
       }
+      if (isWebServerHost()) {
+        BW.platform = "web";
+        return await invokeWebServerApi(method, args);
+      }
       const api = isBridgeReady() ? window.pywebview.api : await waitForBridge();
       if (api && api.__android) {
         return await invokeAndroidApi(method, args);
+      }
+      if (api && api.__web) {
+        return await invokeWebServerApi(method, args);
       }
       if (!api || typeof api[method] !== "function") {
         return { ok: false, error: `백엔드 메서드를 찾을 수 없습니다: ${method}` };

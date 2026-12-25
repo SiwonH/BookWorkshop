@@ -524,7 +524,7 @@ for (const rel of config.scripts) {
         self.assertIn("BUNDLED_APP_VERSION", app_gradle)
         self.assertIn("ANDROID_VERSION_CODE", app_gradle)
         self.assertIn("debugKeystoreFile", app_gradle)
-        self.assertIn("val androidBuildVersionCode = 5", app_gradle)
+        self.assertIn("val androidBuildVersionCode = 6", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
 

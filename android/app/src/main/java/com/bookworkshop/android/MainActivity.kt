@@ -1,23 +1,30 @@
 package com.bookworkshop.android
 
 import android.annotation.SuppressLint
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.provider.Settings
+import android.text.TextUtils
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.URLUtil
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -45,6 +52,9 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val ACTION_OAUTH_RETURN = "com.bookworkshop.android.ACTION_OAUTH_RETURN"
+        private const val PREFS_NAME = "bookworkshop_client_prefs"
+        private const val KEY_CLIENT_MODE = "client_mode"
+        private const val KEY_SERVER_URL = "server_url"
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -56,9 +66,114 @@ class MainActivity : AppCompatActivity() {
     private var webView: WebView? = null
     private var bridgeModule: PyObject? = null
     private var activeWebDir: File? = null
+    private var activeRemoteServerUrl: String = ""
     private var lastImeVisible: Boolean = false
 
     private lateinit var backCallback: OnBackPressedCallback
+
+    private fun clientPrefs() = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun getSavedClientMode(): String {
+        val raw = clientPrefs().getString(KEY_CLIENT_MODE, "local")?.trim()?.lowercase() ?: "local"
+        return if (raw == "server") "server" else "local"
+    }
+
+    private fun getSavedServerUrl(): String {
+        return clientPrefs().getString(KEY_SERVER_URL, "")?.trim()?.trimEnd('/') ?: ""
+    }
+
+    private fun restartActivityCleanly() {
+        mainHandler.postDelayed({
+            try {
+                val intent = packageManager.getLaunchIntentForPackage(packageName)
+                if (intent != null) {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    startActivity(intent)
+                }
+                finishAffinity()
+            } catch (_: Exception) {
+            }
+            Process.killProcess(Process.myPid())
+        }, 240L)
+    }
+
+    private fun hideKeyboardInternal() {
+        mainHandler.post {
+            try {
+                WindowInsetsControllerCompat(window, rootContainer).hide(WindowInsetsCompat.Type.ime())
+            } catch (_: Exception) {
+            }
+            try {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.hideSoftInputFromWindow(rootContainer.windowToken, 0)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun setSystemBarColorInternal(bgHex: String, isDark: Boolean) {
+        mainHandler.post {
+            try {
+                val color = Color.parseColor(bgHex)
+                rootContainer.setBackgroundColor(color)
+                window.statusBarColor = color
+                window.navigationBarColor = color
+                WindowInsetsControllerCompat(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !isDark
+                    isAppearanceLightNavigationBars = !isDark
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    inner class AndroidShellBridge {
+        @JavascriptInterface
+        fun getShellInfo(): String {
+            val obj = JSONObject()
+            obj.put("platform", "android")
+            obj.put("client_mode", getSavedClientMode())
+            obj.put("server_url", getSavedServerUrl())
+            return obj.toString()
+        }
+
+        @JavascriptInterface
+        fun setServerConfig(mode: String, url: String): Boolean {
+            val cleanMode = if (mode.trim().lowercase() == "server") "server" else "local"
+            val cleanUrl = url.trim().trimEnd('/')
+            if (cleanMode == "server" && !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
+                return false
+            }
+            clientPrefs().edit()
+                .putString(KEY_CLIENT_MODE, cleanMode)
+                .putString(KEY_SERVER_URL, cleanUrl)
+                .apply()
+            restartActivityCleanly()
+            return true
+        }
+
+        @JavascriptInterface
+        fun switchToLocalMode(): Boolean {
+            clientPrefs().edit().putString(KEY_CLIENT_MODE, "local").apply()
+            restartActivityCleanly()
+            return true
+        }
+
+        @JavascriptInterface
+        fun hideKeyboard() = hideKeyboardInternal()
+
+        @JavascriptInterface
+        fun setSystemBarColor(bgHex: String, isDark: Boolean) = setSystemBarColorInternal(bgHex, isDark)
+    }
+
+    inner class RemoteUiOnlyBridge {
+        @JavascriptInterface
+        fun hideKeyboard() = hideKeyboardInternal()
+
+        @JavascriptInterface
+        fun setSystemBarColor(bgHex: String, isDark: Boolean) = setSystemBarColorInternal(bgHex, isDark)
+    }
 
     inner class AndroidBrowserOpener {
         fun open(url: String): Boolean {
@@ -159,37 +274,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun hideKeyboard() {
-            mainHandler.post {
-                try {
-                    WindowInsetsControllerCompat(window, rootContainer).hide(WindowInsetsCompat.Type.ime())
-                } catch (_: Exception) {
-                }
-                try {
-                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                    imm?.hideSoftInputFromWindow(rootContainer.windowToken, 0)
-                } catch (_: Exception) {
-                }
-            }
-        }
+        fun hideKeyboard() = hideKeyboardInternal()
 
-        @Suppress("DEPRECATION")
         @JavascriptInterface
-        fun setSystemBarColor(bgHex: String, isDark: Boolean) {
-            mainHandler.post {
-                try {
-                    val color = Color.parseColor(bgHex)
-                    rootContainer.setBackgroundColor(color)
-                    window.statusBarColor = color
-                    window.navigationBarColor = color
-                    WindowInsetsControllerCompat(window, window.decorView).apply {
-                        isAppearanceLightStatusBars = !isDark
-                        isAppearanceLightNavigationBars = !isDark
-                    }
-                } catch (_: Exception) {
-                }
-            }
-        }
+        fun setSystemBarColor(bgHex: String, isDark: Boolean) = setSystemBarColorInternal(bgHex, isDark)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -256,7 +344,14 @@ class MainActivity : AppCompatActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backCallback)
 
-        bootPythonBackend()
+        val savedMode = getSavedClientMode()
+        val savedServerUrl = getSavedServerUrl()
+        if (savedMode == "server" && (savedServerUrl.startsWith("http://") || savedServerUrl.startsWith("https://"))) {
+            activeRemoteServerUrl = savedServerUrl
+            setupAndShowRemoteServerWebView(savedServerUrl)
+        } else {
+            bootPythonBackend()
+        }
     }
 
     private fun notifyWebImeState(imeVisible: Boolean) {
@@ -481,6 +576,7 @@ class MainActivity : AppCompatActivity() {
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
             addJavascriptInterface(BookWorkshopJsBridge(), "BookWorkshopAndroid")
+            addJavascriptInterface(AndroidShellBridge(), "BookWorkshopAndroidShell")
 
             webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(
@@ -519,6 +615,130 @@ class MainActivity : AppCompatActivity() {
         loadingView.visibility = View.GONE
         wv.clearCache(true)
         wv.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
+    }
+
+    private fun buildRemoteRecoveryHtml(serverUrl: String, detail: String): String {
+        val safeUrl = TextUtils.htmlEncode(serverUrl)
+        val safeDetail = TextUtils.htmlEncode(detail)
+        return """<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서버 연결 오류</title>
+<style>
+  body { margin:0; padding:24px; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:#FAF6F7; color:#2c2225; font-family:-apple-system,BlinkMacSystemFont,"Noto Sans KR",sans-serif; box-sizing:border-box; }
+  .card { width:100%; max-width:380px; background:#fff; border:1px solid #e7d8dd; border-radius:18px; padding:24px;
+          box-shadow:0 10px 28px rgba(44,34,37,.08); }
+  h1 { margin:0 0 8px; font-size:18px; }
+  p { margin:0 0 12px; font-size:13.5px; color:#6c5960; line-height:1.5; word-break:break-all; }
+  input { width:100%; box-sizing:border-box; padding:11px 12px; border:1px solid #d9c5cb; border-radius:10px; font-size:14px; margin-bottom:10px; }
+  button { width:100%; padding:12px; border-radius:10px; font-size:14px; font-weight:700; cursor:pointer; margin-top:8px; border:none; }
+  .pri { background:#e06c88; color:#fff; }
+  .sec { background:#f4ecee; color:#2c2225; border:1px solid #dfd0d5; }
+</style></head><body>
+<div class="card">
+  <h1>서버에 연결할 수 없습니다</h1>
+  <p>주소: $safeUrl<br>오류: $safeDetail</p>
+  <input id="srvUrl" type="url" value="$safeUrl" placeholder="https://book.example.com">
+  <button class="pri" onclick="BookWorkshopAndroidShell.setServerConfig('server', document.getElementById('srvUrl').value)">다시 연결 / 주소 변경</button>
+  <button class="sec" onclick="BookWorkshopAndroidShell.switchToLocalMode()">로컬 모드로 돌아가기</button>
+</div></body></html>"""
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupAndShowRemoteServerWebView(serverUrl: String) {
+        if (isFinishing || isDestroyed) return
+        val serverHost = try {
+            Uri.parse(serverUrl).host?.lowercase() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+
+        val wv = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            cookieManager.setAcceptThirdPartyCookies(this, true)
+            addJavascriptInterface(AndroidShellBridge(), "BookWorkshopAndroidShell")
+            addJavascriptInterface(RemoteUiOnlyBridge(), "BookWorkshopAndroid")
+
+            setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                try {
+                    val req = DownloadManager.Request(Uri.parse(url))
+                    val cookies = CookieManager.getInstance().getCookie(url)
+                    if (!cookies.isNullOrBlank()) {
+                        req.addRequestHeader("Cookie", cookies)
+                    }
+                    if (!userAgent.isNullOrBlank()) {
+                        req.addRequestHeader("User-Agent", userAgent)
+                    }
+                    req.setMimeType(mimeType)
+                    val fname = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                    req.setTitle(fname)
+                    req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fname)
+                    val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                    dm?.enqueue(req)
+                } catch (_: Exception) {
+                    openExternalUrl(url)
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView,
+                    request: WebResourceRequest,
+                ): Boolean {
+                    val uri = request.url
+                    val host = uri.host?.lowercase() ?: ""
+                    val scheme = uri.scheme?.lowercase() ?: ""
+                    if (host == serverHost || host.endsWith(".cloudflareaccess.com") || host == "cloudflareaccess.com") {
+                        return false
+                    }
+                    if (scheme == "http" || scheme == "https") {
+                        openExternalUrl(uri.toString())
+                        return true
+                    }
+                    return false
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError,
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request.isForMainFrame) {
+                        val desc = error.description?.toString() ?: "네트워크 오류"
+                        view.loadDataWithBaseURL(
+                            null,
+                            buildRemoteRecoveryHtml(serverUrl, desc),
+                            "text/html",
+                            "UTF-8",
+                            null,
+                        )
+                    }
+                }
+            }
+        }
+
+        webView = wv
+        rootContainer.addView(
+            wv,
+            0,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        loadingView.visibility = View.GONE
+        wv.loadUrl(serverUrl)
     }
 
     private fun openExternalUrl(url: String) {

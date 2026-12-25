@@ -27,7 +27,432 @@
     activeChapterEditor: null, // used when cursor is inside continuous chapter view
     continuousEditors: [],
     continuousChapterTitle: "",
+    pendingConflict: null,
+    offlineRetryMs: 2500,
+    lockInitialized: false,
+    lockEpoch: 0,
+    offlineUnlocked: false,
+    handoverWaiting: false,
+    lockHeartbeatTimer: null,
+    lockPollTimer: null,
+    lockInfo: null,
   };
+
+  function isWebMode() {
+    return BW.platform === "web" || BW.state.appMode === "server";
+  }
+
+  function ensureWebDefaultLock() {
+    if (isWebMode() && !editorState.lockInitialized) {
+      editorState.manuscriptLocked = true;
+      editorState.lockInitialized = true;
+    }
+  }
+
+  function stopEditLockHeartbeat() {
+    if (editorState.lockHeartbeatTimer !== null) {
+      clearInterval(editorState.lockHeartbeatTimer);
+      editorState.lockHeartbeatTimer = null;
+    }
+  }
+
+  function stopHandoverPoll() {
+    if (editorState.lockPollTimer !== null) {
+      clearTimeout(editorState.lockPollTimer);
+      editorState.lockPollTimer = null;
+    }
+  }
+
+  function formatLastSeen(sec) {
+    const n = Math.max(0, Math.round(Number(sec || 0)));
+    if (n < 60) return `${n}초 전`;
+    if (n < 3600) return `${Math.floor(n / 60)}분 전`;
+    return `${Math.floor(n / 3600)}시간 전`;
+  }
+
+  function renderEditLockUi() {
+    const locked = Boolean(editorState.manuscriptLocked);
+    const btn = $("lockModeBtn");
+    if (btn) {
+      btn.textContent = locked ? "🔒" : "🔓";
+      btn.classList.toggle("locked-active", locked);
+    }
+    const kbdLockBtn = $("kbdLockBtn");
+    if (kbdLockBtn) {
+      kbdLockBtn.textContent = locked ? "🔒 잠김" : "🔓 잠금";
+      kbdLockBtn.classList.toggle("active", locked);
+    }
+    const menuLockBtn = $("menuMobileLockBtn");
+    if (menuLockBtn) {
+      menuLockBtn.textContent = locked ? "🔒 잠금 해제" : "🔓 원고 잠금";
+    }
+
+    const banner = $("editLockBanner");
+    const iconEl = $("editLockBannerIcon");
+    const textEl = $("editLockBannerText");
+    const actionBtn = $("editLockActionBtn");
+    const fab = $("mobileUnlockFab");
+
+    if (!isWebMode() || !locked) {
+      banner?.classList.add("hidden");
+      fab?.classList.add("hidden");
+      return;
+    }
+
+    const info = editorState.lockInfo || {};
+    const isOffline = Boolean(info.offline || (typeof navigator !== "undefined" && navigator.onLine === false));
+    if (banner) {
+      banner.classList.remove("hidden", "is-warning", "is-waiting", "is-offline");
+    }
+    if (editorState.handoverWaiting) {
+      banner?.classList.add("is-waiting");
+      if (iconEl) iconEl.textContent = "⏳";
+      if (textEl) textEl.textContent = `${info.holder_label || "이전 장치"}의 마지막 작업본을 서버로 가져오는 중…`;
+      if (actionBtn) {
+        actionBtn.disabled = true;
+        actionBtn.textContent = "가져오는 중…";
+      }
+      fab?.classList.add("hidden");
+      return;
+    }
+
+    if (actionBtn) actionBtn.disabled = false;
+    fab?.classList.remove("hidden");
+
+    if (isOffline) {
+      banner?.classList.add("is-offline");
+      if (iconEl) iconEl.textContent = "📡";
+      if (textEl) textEl.textContent = "오프라인 모드 · 잠금을 풀면 기기에 보관 후 연결 시 자동 동기화됩니다.";
+      if (actionBtn) actionBtn.textContent = "🔓 오프라인 집필 시작";
+      if (fab) fab.textContent = "🔓 오프라인 해제";
+    } else if (info.locked_by_other) {
+      banner?.classList.add("is-warning");
+      if (iconEl) iconEl.textContent = "⚠️";
+      if (textEl) textEl.textContent = `${info.holder_label || "다른 장치"}에서 잠금 해제(집필) 중입니다.`;
+      if (actionBtn) actionBtn.textContent = "🔓 여기서 이어 쓰기";
+      if (fab) fab.textContent = "🔓 이어 쓰기";
+    } else {
+      if (iconEl) iconEl.textContent = "🔒";
+      if (textEl) textEl.textContent = "읽기 전용 모드 · 잠금을 풀고 집필을 시작하세요 (Alt+L)";
+      if (actionBtn) actionBtn.textContent = "🔓 잠금 풀고 집필 시작";
+      if (fab) fab.textContent = "🔓 잠금 해제";
+    }
+  }
+
+  async function refreshEditLockStatus(prefetched = null) {
+    if (!isWebMode()) {
+      renderEditLockUi();
+      return null;
+    }
+    ensureWebDefaultLock();
+    const cid = BW.device?.getId?.() || "";
+    let info = prefetched && typeof prefetched === "object" ? prefetched : null;
+    if (!info) {
+      const res = await BW.api.callApi("get_edit_lock_status", cid);
+      if (res && res.ok) {
+        info = res;
+      } else if (res && res.network_error) {
+        info = { offline: true, locked_by_other: false };
+      }
+    }
+    if (info) {
+      editorState.lockInfo = {
+        ...info,
+        locked_by_other: Boolean(info.has_holder && info.holder_id && info.holder_id !== cid),
+        held_by_me: Boolean(info.has_holder && cid && info.holder_id === cid),
+      };
+    }
+    syncManuscriptLockDom();
+    renderEditLockUi();
+    return editorState.lockInfo;
+  }
+
+  function startEditLockHeartbeat() {
+    stopEditLockHeartbeat();
+    if (!isWebMode() || editorState.manuscriptLocked || editorState.offlineUnlocked) return;
+    editorState.lockHeartbeatTimer = setInterval(async () => {
+      if (!isWebMode() || editorState.manuscriptLocked || editorState.offlineUnlocked) {
+        stopEditLockHeartbeat();
+        return;
+      }
+      const cid = BW.device?.getId?.() || "";
+      const res = await BW.api.callApi("heartbeat_edit_lock", cid, editorState.lockEpoch || 0);
+      if (!res || !res.ok) {
+        if (res && res.network_error) {
+          editorState.offlineUnlocked = true;
+          stopEditLockHeartbeat();
+          setSaveStatus("offline", "오프라인 집필 중 · 연결 시 자동 동기화");
+        }
+        return;
+      }
+      if (res.handover_requested) {
+        editorState.manuscriptLocked = true;
+        editorState.lockEpoch = 0;
+        stopEditLockHeartbeat();
+        syncManuscriptLockDom();
+        renderEditLockUi();
+        await flushCurrent();
+        await BW.api.callApi("release_edit_lock", cid);
+        await refreshEditLockStatus();
+        showToast(`${res.handover_requester_label || "다른 장치"}에서 편집권을 요청해 마지막 원고를 저장하고 잠갔습니다.`, "info");
+      } else if (res.revoked) {
+        editorState.manuscriptLocked = true;
+        editorState.lockEpoch = 0;
+        editorState.lockInfo = res;
+        stopEditLockHeartbeat();
+        syncManuscriptLockDom();
+        renderEditLockUi();
+        showToast(`${res.holder_label || "다른 장치"}에서 강제로 편집권을 가져가 화면을 잠갔습니다.`, "info");
+      }
+    }, 3000);
+  }
+
+  async function lockAndReleaseEditLock() {
+    stopEditLockHeartbeat();
+    stopHandoverPoll();
+    editorState.handoverWaiting = false;
+    editorState.manuscriptLocked = true;
+    editorState.offlineUnlocked = false;
+    editorState.lockEpoch = 0;
+    syncManuscriptLockDom();
+    renderEditLockUi();
+    if (isWebMode()) {
+      await flushCurrent();
+      const cid = BW.device?.getId?.() || "";
+      await BW.api.callApi("release_edit_lock", cid);
+      await refreshEditLockStatus();
+      showToast("원고를 잠그고 편집권을 반납했습니다.");
+    } else {
+      showToast("원고가 잠겼습니다 (Alt+L)");
+    }
+  }
+
+  async function finishServerUnlock(epoch, { reloadScene = true, toastMsg = "" } = {}) {
+    editorState.handoverWaiting = false;
+    stopHandoverPoll();
+    editorState.lockEpoch = Number(epoch || 0);
+    editorState.offlineUnlocked = false;
+    editorState.manuscriptLocked = false;
+    editorState.lockInitialized = true;
+    if (reloadScene && editorState.sceneId && !editorState.queue.length && !editorState.pendingConflict) {
+      await openScene(editorState.sceneId, { keepUnlocked: true });
+    }
+    syncManuscriptLockDom();
+    renderEditLockUi();
+    startEditLockHeartbeat();
+    $("manuscriptEditor")?.focus();
+    if (toastMsg) showToast(toastMsg, "success");
+  }
+
+  async function requestUnlockWithHandover() {
+    if (editorState.handoverWaiting) return;
+    ensureWebDefaultLock();
+    if (!isWebMode()) {
+      editorState.manuscriptLocked = false;
+      syncManuscriptLockDom();
+      renderEditLockUi();
+      showToast("원고 잠금이 해제되었습니다");
+      return;
+    }
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      editorState.offlineUnlocked = true;
+      editorState.manuscriptLocked = false;
+      editorState.lockInfo = { offline: true, locked_by_other: false };
+      syncManuscriptLockDom();
+      renderEditLockUi();
+      setSaveStatus("offline", "오프라인 집필 중 · 연결 시 자동 동기화");
+      showToast("오프라인 모드로 잠금을 해제했습니다 (연결 시 자동 동기화).", "info");
+      $("manuscriptEditor")?.focus();
+      return;
+    }
+
+    const cid = BW.device?.getId?.() || "";
+    const label = BW.device?.getLabel?.() || "다른 기기";
+    const res = await BW.api.callApi("request_edit_lock", cid, label, false);
+    if (!res || !res.ok) {
+      if (res && res.network_error) {
+        editorState.offlineUnlocked = true;
+        editorState.manuscriptLocked = false;
+        editorState.lockInfo = { offline: true, locked_by_other: false };
+        syncManuscriptLockDom();
+        renderEditLockUi();
+        setSaveStatus("offline", "오프라인 집필 중 · 연결 시 자동 동기화");
+        showToast("오프라인 모드로 잠금을 해제했습니다 (연결 시 자동 동기화).", "info");
+        $("manuscriptEditor")?.focus();
+        return;
+      }
+      showToast(res?.error || "잠금 해제 요청에 실패했습니다.", "error");
+      return;
+    }
+
+    editorState.lockInfo = res;
+    if (res.status === "granted") {
+      await finishServerUnlock(res.epoch, { reloadScene: true, toastMsg: "잠금을 해제하고 집필을 시작합니다." });
+      return;
+    }
+
+    // Wait for active holder to flush & hand over
+    editorState.handoverWaiting = true;
+    renderEditLockUi();
+    const waitMs = res.holder_stale ? 1800 : 6000;
+    const deadline = Date.now() + waitMs;
+    const pollStep = () =>
+      new Promise((resolve) => {
+        editorState.lockPollTimer = setTimeout(async () => {
+          editorState.lockPollTimer = null;
+          const st = await BW.api.callApi("get_edit_lock_status", cid);
+          resolve(st);
+        }, 350);
+      });
+
+    while (editorState.handoverWaiting && Date.now() < deadline) {
+      const st = await pollStep();
+      if (st && st.ok) {
+        editorState.lockInfo = st;
+        if (st.held_by_me) {
+          await finishServerUnlock(st.epoch, {
+            reloadScene: true,
+            toastMsg: "이전 장치의 원고를 받아 집필을 시작합니다.",
+          });
+          return;
+        }
+        if (!st.has_holder) {
+          const retry = await BW.api.callApi("request_edit_lock", cid, label, false);
+          if (retry && retry.ok && retry.status === "granted") {
+            editorState.lockInfo = retry;
+            await finishServerUnlock(retry.epoch, {
+              reloadScene: true,
+              toastMsg: "이전 장치의 원고를 받아 집필을 시작합니다.",
+            });
+            return;
+          }
+        }
+      }
+    }
+
+    editorState.handoverWaiting = false;
+    stopHandoverPoll();
+    const latest = editorState.lockInfo || res;
+    renderEditLockUi();
+    const confirmForce = await BW.ui.confirmDialog({
+      title: "이전 장치와 연락이 닿지 않습니다",
+      message:
+        `${latest.holder_label || "이전 장치"}(마지막 활동: ${formatLastSeen(latest.holder_last_seen_sec)})가 응답하지 않습니다.\n` +
+        `강제로 잠금을 풀고 서버 최신본으로 이어 쓰시겠습니까?`,
+      confirmText: "강제 잠금 해제",
+      cancelText: "계속 대기/취소",
+      danger: true,
+    });
+    if (!confirmForce) {
+      await BW.api.callApi("release_edit_lock", cid);
+      await refreshEditLockStatus();
+      return;
+    }
+    const forced = await BW.api.callApi("request_edit_lock", cid, label, true);
+    if (forced && forced.ok && forced.status === "granted") {
+      editorState.lockInfo = forced;
+      await finishServerUnlock(forced.epoch, {
+        reloadScene: true,
+        toastMsg: "강제로 잠금을 해제하고 최신 본문을 불러왔습니다.",
+      });
+    } else {
+      showToast(forced?.error || "강제 잠금 해제 실패", "error");
+      await refreshEditLockStatus();
+    }
+  }
+
+  async function prefetchAllScenesForOffline() {
+    if (!isWebMode() || !BW.state.hasBook) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    const known = (await BW.offline?.getSnapshot?.("scene_revisions")) || {};
+    const res = await BW.api.callApi("export_offline_cache_bundle", known);
+    if (!res || !res.ok) return false;
+    const nextMap = { ...known };
+    for (const item of res.scenes || []) {
+      if (item && item.scene_id) {
+        await BW.offline?.saveSnapshot?.(`scene:${item.scene_id}`, item);
+        nextMap[item.scene_id] = Number(item.document?.revision || 0);
+      }
+    }
+    await BW.offline?.saveSnapshot?.("scene_revisions", nextMap);
+    BW.offline?.requestPersistentStorage?.();
+    return true;
+  }
+
+  function updateOfflineUiState(pendingCount = 0) {
+    const btn = $("offlineEmergencyExportBtn");
+    if (!btn) return;
+    btn.classList.toggle("hidden", !(isWebMode() && pendingCount > 0));
+  }
+
+  function buildEmergencyFilename() {
+    const rawTitle = ($("crumbTitle")?.textContent || editorState.sceneId || "원고").trim();
+    const safeTitle = rawTitle.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 40) || "원고";
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, "0");
+    const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}`;
+    return `${safeTitle}_오프라인백업_${stamp}.md`;
+  }
+
+  function downloadEmergencyDraft(textOverride = null) {
+    const text = textOverride !== null ? String(textOverride) : editorPlainText();
+    const ok = BW.offline?.downloadTextFile?.(buildEmergencyFilename(), text);
+    if (ok) showToast("현재 편집본을 .md 파일로 내려받았습니다.", "success");
+    else showToast("파일 저장에 실패했습니다.", "error");
+    return Boolean(ok);
+  }
+
+  async function persistCurrentOutbox() {
+    if (!isWebMode() || !editorState.sceneId || !editorState.queue.length) return;
+    await BW.offline?.saveOutbox?.({
+      scene_id: editorState.sceneId,
+      base_revision: editorState.serverRevision,
+      ops: editorState.queue.slice(),
+      draft_content: editorState.lastQueuedContent,
+      line_indents: editorState.lineIndents.slice(),
+    });
+    BW.offline?.requestPersistentStorage?.();
+  }
+
+  async function clearSceneOutbox(sceneId = editorState.sceneId) {
+    if (!sceneId) return;
+    await BW.offline?.deleteOutbox?.(sceneId);
+  }
+
+  async function resolveSceneConflict(sceneId, localContent, localIndents) {
+    const serverRes = await BW.api.callApi("open_scene", sceneId);
+    if (!serverRes || !serverRes.ok || !serverRes.document) {
+      setSaveStatus("offline", "충돌 확인 대기 중 (서버 연결 필요)");
+      updateOfflineUiState(editorState.queue.length || 1);
+      return;
+    }
+    const serverDoc = serverRes.document;
+    const serverIndents = normalizedLineIndents(serverDoc.content, serverRes.indents || []);
+    const localMetrics = countMetrics(localContent);
+    const serverMetrics = countMetrics(serverDoc.content);
+
+    editorState.pendingConflict = {
+      sceneId,
+      localContent: String(localContent ?? ""),
+      localIndents: normalizedLineIndents(localContent, localIndents),
+      serverDoc,
+      serverMeta: serverRes.meta,
+      serverIndents,
+    };
+
+    const metaEl = $("conflictMetaText");
+    if (metaEl) {
+      metaEl.textContent =
+        `서버 최신본(r${serverDoc.revision}, ${formatNumber(serverMetrics.with_spaces)}자)과 ` +
+        `내 편집본(${formatNumber(localMetrics.with_spaces)}자)이 서로 다릅니다. 덮어쓰지 않고 보존했습니다. 원하시는 버전을 선택해 주세요.`;
+    }
+    if ($("conflictLocalPreview")) $("conflictLocalPreview").textContent = String(localContent ?? "");
+    if ($("conflictServerPreview")) $("conflictServerPreview").textContent = String(serverDoc.content ?? "");
+    $("conflictResolveModal")?.classList.remove("hidden");
+    setSaveStatus("error", "원고 버전 충돌 · 선택 필요");
+    updateOfflineUiState(1);
+  }
 
   // ---------------- DOM <-> Plain Text & Caret Math ----------------
   function directEditorLines(root) {
@@ -304,6 +729,16 @@
     clearTimeout(editorState.fileCheckTimer);
     editorState.fileCheckTimer = setTimeout(async () => {
       if (!editorState.sceneId || editorState.queue.length || editorState.processing) return;
+      if (isWebMode()) {
+        const revRes = await BW.api.callApi("get_scene_revision", editorState.sceneId);
+        if (revRes && revRes.ok) {
+          editorState.diskRevision = revRes.disk_revision;
+          if (!revRes.dirty) {
+            setSaveStatus("saved", `서버 저장됨 r${revRes.disk_revision}`);
+          }
+        }
+        return;
+      }
       const res = await BW.api.callApi("open_scene", editorState.sceneId);
       if (res.ok && res.document) {
         editorState.diskRevision = res.document.disk_revision;
@@ -319,32 +754,62 @@
     const op = diffStrings(editorState.lastQueuedContent, nextContent);
     editorState.lastQueuedContent = nextContent;
     editorState.queue.push(op);
-    setSaveStatus("saving", `SQLite 저널 기록 중 (${editorState.queue.length})…`);
+    setSaveStatus("saving", isWebMode() ? `서버 저장 중 (${editorState.queue.length})…` : `SQLite 저널 기록 중 (${editorState.queue.length})…`);
     updateFooterAndInspector(nextContent);
     processQueue();
   }
 
   async function processQueue() {
-    if (editorState.processing || !editorState.sceneId) return;
+    if (editorState.processing || !editorState.sceneId || editorState.pendingConflict) return;
     editorState.processing = true;
     clearTimeout(editorState.retryTimer);
     try {
       while (editorState.queue.length) {
         const op = editorState.queue[0];
-        const res = await BW.api.callApi(
-          "apply_operation",
+        const callArgs = [
           editorState.sceneId,
           editorState.serverRevision,
           op.start_offset,
           op.delete_count,
-          op.insert_text
-        );
+          op.insert_text,
+        ];
+        if (isWebMode()) {
+          callArgs.push(BW.device?.getId?.() || "", editorState.lockEpoch || 0);
+        }
+        const res = await BW.api.callApi("apply_operation", ...callArgs);
         if (!res.ok) {
+          if (isWebMode() && res.lock_lost) {
+            await persistCurrentOutbox();
+            editorState.manuscriptLocked = true;
+            editorState.lockEpoch = 0;
+            stopEditLockHeartbeat();
+            syncManuscriptLockDom();
+            await refreshEditLockStatus();
+            updateOfflineUiState(editorState.queue.length);
+            showToast(`${res.holder_label || "다른 장치"}가 집필 중입니다. 미전송 원고는 기기에 안전하게 보관했습니다.`, "error");
+            return;
+          }
+          const isNetErr = isWebMode() && (res.network_error || (typeof navigator !== "undefined" && navigator.onLine === false));
+          if (isNetErr) {
+            await persistCurrentOutbox();
+            setSaveStatus("offline", `오프라인 보관 ${editorState.queue.length}건 · 연결 시 자동 전송`);
+            updateOfflineUiState(editorState.queue.length);
+            const waitMs = editorState.offlineRetryMs;
+            editorState.offlineRetryMs = Math.min(8000, Math.round(waitMs * 1.4));
+            editorState.retryTimer = setTimeout(processQueue, waitMs);
+            return;
+          }
           setSaveStatus("error", `저장 재시도 중: ${res.error}`);
           editorState.retryTimer = setTimeout(processQueue, 1200);
           return;
         }
+        editorState.offlineRetryMs = 2500;
         if (res.conflict) {
+          if (isWebMode()) {
+            await persistCurrentOutbox();
+            await resolveSceneConflict(editorState.sceneId, editorState.lastQueuedContent, editorState.lineIndents.slice());
+            return;
+          }
           showToast("문서 리비전 충돌이 감지되어 최신 본문으로 동기화합니다.", "error");
           editorState.queue = [];
           await openScene(editorState.sceneId);
@@ -353,11 +818,36 @@
         editorState.serverRevision = res.state.revision;
         editorState.diskRevision = res.state.disk_revision;
         editorState.queue.shift();
+        if (isWebMode() && editorState.queue.length) {
+          await persistCurrentOutbox();
+        }
         setSaveStatus(
           editorState.queue.length ? "saving" : "saved",
-          editorState.queue.length ? `SQLite 대기 ${editorState.queue.length}건` : `SQLite 저널 저장됨 · MD 반영 대기`
+          editorState.queue.length
+            ? (isWebMode() ? `서버 전송 대기 ${editorState.queue.length}건` : `SQLite 대기 ${editorState.queue.length}건`)
+            : (isWebMode() ? `서버 저장됨 r${editorState.serverRevision}` : `SQLite 저널 저장됨 · MD 반영 대기`)
         );
         updateFooterAndInspector();
+      }
+      if (isWebMode() && !editorState.queue.length) {
+        await clearSceneOutbox(editorState.sceneId);
+        updateOfflineUiState(0);
+        await BW.offline?.saveSnapshot?.(`scene:${editorState.sceneId}`, {
+          document: {
+            scene_id: editorState.sceneId,
+            content: editorState.lastQueuedContent,
+            revision: editorState.serverRevision,
+            disk_revision: editorState.diskRevision,
+            dirty: editorState.serverRevision > editorState.diskRevision,
+          },
+          indents: editorState.lineIndents.slice(),
+          meta: {
+            location: $("crumbPath")?.textContent?.includes("보류함") ? "hold" : "tree",
+            part_title: ($("crumbPath")?.textContent || "").split("›")[0]?.trim() || "",
+            chapter_title: ($("crumbPath")?.textContent || "").split("›")[1]?.trim() || "",
+            scene: { id: editorState.sceneId, title: $("crumbTitle")?.textContent || "" },
+          },
+        });
       }
     } finally {
       editorState.processing = false;
@@ -662,22 +1152,18 @@
   }
 
   function toggleManuscriptLock() {
+    if (isWebMode()) {
+      ensureWebDefaultLock();
+      if (editorState.manuscriptLocked) {
+        requestUnlockWithHandover();
+      } else {
+        lockAndReleaseEditLock();
+      }
+      return;
+    }
     editorState.manuscriptLocked = !editorState.manuscriptLocked;
     syncManuscriptLockDom();
-    const btn = $("lockModeBtn");
-    if (btn) {
-      btn.textContent = editorState.manuscriptLocked ? "🔒" : "🔓";
-      btn.classList.toggle("locked-active", editorState.manuscriptLocked);
-    }
-    const kbdLockBtn = $("kbdLockBtn");
-    if (kbdLockBtn) {
-      kbdLockBtn.textContent = editorState.manuscriptLocked ? "🔒 잠김" : "🔓 잠금";
-      kbdLockBtn.classList.toggle("active", editorState.manuscriptLocked);
-    }
-    const menuLockBtn = $("menuMobileLockBtn");
-    if (menuLockBtn) {
-      menuLockBtn.textContent = editorState.manuscriptLocked ? "🔒 잠금 해제" : "🔓 원고 잠금";
-    }
+    renderEditLockUi();
     showToast(editorState.manuscriptLocked ? "원고가 잠겼습니다 (Alt+L)" : "원고 잠금이 해제되었습니다");
   }
 
@@ -872,15 +1358,54 @@
   }
 
   // ---------------- Open Single Scene ----------------
-  async function openScene(sceneId) {
+  async function openScene(sceneId, options = {}) {
     if (!sceneId) return;
-    if (BW.state.activeChapterContinuousId || (editorState.sceneId && editorState.sceneId !== sceneId)) {
+    ensureWebDefaultLock();
+    if (BW.state.activeChapterContinuousId || (editorState.sceneId && editorState.sceneId !== sceneId && !isWebMode())) {
+      await flushCurrent();
+    } else if (editorState.sceneId && editorState.sceneId !== sceneId && isWebMode()) {
+      if (editorState.queue.length) {
+        await persistCurrentOutbox();
+      }
       await flushCurrent();
     }
     exitChapterContinuousUI();
 
     const res = await BW.api.callApi("open_scene", sceneId);
-    if (!res.ok) return showToast(res.error || "씬을 열 수 없습니다.", "error");
+    if (!res.ok) {
+      if (res.network_error && isWebMode()) {
+        const snap = await BW.offline?.getSnapshot?.(`scene:${sceneId}`);
+        const outbox = await BW.offline?.getOutbox?.(sceneId);
+        if (snap && snap.document) {
+          const doc = snap.document;
+          const meta = snap.meta || { location: "tree", part_title: "", chapter_title: "", scene: { id: sceneId, title: sceneId } };
+          const useDraft = outbox && typeof outbox.draft_content === "string";
+          const content = useDraft ? outbox.draft_content : doc.content;
+          const indents = useDraft && Array.isArray(outbox.line_indents) ? outbox.line_indents : (snap.indents || []);
+          editorState.sceneId = sceneId;
+          editorState.serverRevision = outbox ? Number(outbox.base_revision) : Number(doc.revision || 0);
+          editorState.diskRevision = Number(doc.disk_revision || 0);
+          editorState.lastQueuedContent = content;
+          editorState.lineIndents = normalizedLineIndents(content, indents);
+          editorState.queue = outbox && Array.isArray(outbox.ops) ? outbox.ops.slice() : [];
+          editorState.undoStack = [];
+          editorState.redoStack = [];
+          BW.state.activeSceneId = sceneId;
+          BW.state.activeChapterContinuousId = null;
+          $("crumbPath").textContent = meta.location === "hold" ? "보류함 ›" : `${meta.part_title} › ${meta.chapter_title} ›`;
+          $("crumbTitle").textContent = meta.scene?.title || sceneId;
+          renderSingleEditor(content, editorState.lineIndents, 0, 0, { keepScroll: false });
+          syncManuscriptLockDom();
+          renderEditLockUi();
+          hideSelectionMetrics();
+          setSaveStatus("offline", editorState.queue.length ? `오프라인 보관 ${editorState.queue.length}건 · 연결 시 자동 전송` : "오프라인 모드 · 로컬 보관본");
+          updateOfflineUiState(editorState.queue.length || 0);
+          updateFooterAndInspector(content);
+          return;
+        }
+      }
+      return showToast(res.error || "씬을 열 수 없습니다.", "error");
+    }
 
     const doc = res.document;
     const meta = res.meta;
@@ -890,6 +1415,7 @@
     editorState.lastQueuedContent = doc.content;
     editorState.lineIndents = normalizedLineIndents(doc.content, res.indents || []);
     editorState.queue = [];
+    editorState.pendingConflict = null;
     editorState.indentDirty = false;
     clearTimeout(editorState.indentSaveTimer);
     editorState.indentSaveTimer = null;
@@ -901,6 +1427,14 @@
     BW.state.activeSceneId = sceneId;
     BW.state.activeChapterContinuousId = null;
 
+    if (isWebMode()) {
+      await BW.offline?.saveSnapshot?.(`scene:${sceneId}`, {
+        document: doc,
+        indents: res.indents || [],
+        meta,
+      });
+    }
+
     const crumbPath = meta.location === "hold"
       ? "보류함 ›"
       : `${meta.part_title} › ${meta.chapter_title} ›`;
@@ -910,16 +1444,53 @@
     titleEl.title = "클릭하여 씬 이름 변경";
 
     renderSingleEditor(doc.content, editorState.lineIndents, 0, 0, { keepScroll: false });
+    if (options.keepUnlocked) {
+      editorState.manuscriptLocked = false;
+    }
     syncManuscriptLockDom();
+    renderEditLockUi();
     hideSelectionMetrics();
     setSaveStatus(
       "saved",
-      doc.recovered_from_journal ? `저널에서 복구됨 r${doc.revision}` : `SQLite 저널 · MD 저장됨 r${doc.disk_revision}`
+      doc.recovered_from_journal
+        ? `저널에서 복구됨 r${doc.revision}`
+        : (isWebMode() ? `서버 저장됨 r${doc.disk_revision}` : `SQLite 저널 · MD 저장됨 r${doc.disk_revision}`)
     );
+    updateOfflineUiState(0);
     updateFooterAndInspector(doc.content);
     BW.tree.renderTree(BW.state.book);
     BW.app?.closeMobileOverlays?.();
     $("manuscriptEditor")?.focus();
+
+    if (isWebMode()) {
+      const outbox = await BW.offline?.getOutbox?.(sceneId);
+      if (outbox && Array.isArray(outbox.ops) && outbox.ops.length) {
+        if (Number(outbox.base_revision) === Number(doc.revision)) {
+          editorState.lastQueuedContent = String(outbox.draft_content ?? doc.content);
+          editorState.lineIndents = normalizedLineIndents(editorState.lastQueuedContent, outbox.line_indents || res.indents || []);
+          editorState.queue = outbox.ops.slice();
+          renderSingleEditor(editorState.lastQueuedContent, editorState.lineIndents, 0, 0, { keepScroll: false });
+          updateFooterAndInspector(editorState.lastQueuedContent);
+          updateOfflineUiState(editorState.queue.length);
+          processQueue();
+        } else {
+          await resolveSceneConflict(sceneId, String(outbox.draft_content ?? ""), outbox.line_indents || []);
+        }
+      }
+    }
+  }
+
+  async function checkServerRevisionOnResume() {
+    if (!isWebMode() || !editorState.sceneId || editorState.queue.length || editorState.processing || editorState.pendingConflict) {
+      return false;
+    }
+    const res = await BW.api.callApi("get_scene_revision", editorState.sceneId);
+    if (res && res.ok && Number(res.revision) > Number(editorState.serverRevision)) {
+      await openScene(editorState.sceneId);
+      showToast("다른 기기에서 수정된 최신 본문을 불러왔습니다.", "info");
+      return true;
+    }
+    return false;
   }
 
   // ---------------- Chapter Continuous View (Independent per-scene editors) ----------------
@@ -1346,6 +1917,8 @@
     editor.addEventListener("contextmenu", openEditorContextMenu);
 
     $("lockModeBtn")?.addEventListener("click", toggleManuscriptLock);
+    $("editLockActionBtn")?.addEventListener("click", toggleManuscriptLock);
+    $("mobileUnlockFab")?.addEventListener("click", toggleManuscriptLock);
 
     // Search bar buttons
     $("findBtn")?.addEventListener("click", () => {
@@ -1473,7 +2046,68 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) flushPendingSyncKickoff();
     });
-    window.addEventListener("pagehide", flushPendingSyncKickoff);
+    window.addEventListener("pagehide", () => {
+      flushPendingSyncKickoff();
+      if (
+        isWebMode() &&
+        !editorState.manuscriptLocked &&
+        !editorState.offlineUnlocked &&
+        !editorState.queue.length &&
+        typeof navigator !== "undefined" &&
+        typeof navigator.sendBeacon === "function"
+      ) {
+        try {
+          navigator.sendBeacon("/api/lock/release", JSON.stringify({ client_id: BW.device?.getId?.() || "" }));
+        } catch (_err) {
+          // Ignore beacon errors during unload
+        }
+      }
+    });
+    window.addEventListener("beforeunload", (e) => {
+      if (isWebMode() && (editorState.queue.length > 0 || editorState.processing)) {
+        persistCurrentOutbox();
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    });
+    $("offlineEmergencyExportBtn")?.addEventListener("click", () => downloadEmergencyDraft());
+    $("conflictDownloadMdBtn")?.addEventListener("click", () => {
+      const c = editorState.pendingConflict;
+      downloadEmergencyDraft(c ? c.localContent : editorPlainText());
+    });
+    $("conflictKeepServerBtn")?.addEventListener("click", async () => {
+      const c = editorState.pendingConflict;
+      if (!c) return;
+      await BW.inspector?.addToDrawer?.(c.localContent, c.sceneId, "충돌 시 로컬 임시 보관본");
+      await clearSceneOutbox(c.sceneId);
+      editorState.pendingConflict = null;
+      editorState.queue = [];
+      $("conflictResolveModal")?.classList.add("hidden");
+      updateOfflineUiState(0);
+      await openScene(c.sceneId);
+      showToast("서버 최신본을 유지하고, 내 편집본은 서랍에 안전하게 보관했습니다.", "success");
+    });
+    $("conflictUseLocalBtn")?.addEventListener("click", async () => {
+      const c = editorState.pendingConflict;
+      if (!c) return;
+      const res = await BW.api.callApi("force_overwrite_scene", c.sceneId, c.localContent, "충돌 전 자동 백업");
+      if (!res || !res.ok) {
+        return showToast(res?.error || "덮어쓰기 실패", "error");
+      }
+      await clearSceneOutbox(c.sceneId);
+      editorState.pendingConflict = null;
+      editorState.queue = [];
+      editorState.serverRevision = res.state.revision;
+      editorState.diskRevision = res.state.disk_revision;
+      editorState.lastQueuedContent = res.document.content;
+      editorState.lineIndents = normalizedLineIndents(res.document.content, c.localIndents);
+      $("conflictResolveModal")?.classList.add("hidden");
+      renderSingleEditor(res.document.content, editorState.lineIndents, 0, 0, { keepScroll: false });
+      updateOfflineUiState(0);
+      setSaveStatus("saved", `서버 저장됨 r${res.state.revision}`);
+      updateFooterAndInspector(res.document.content);
+      showToast("서버본을 마일스톤 백업한 뒤 내 편집본으로 반영했습니다.", "success");
+    });
 
     // Context menu actions
     const getActiveRoot = () => (
@@ -1580,5 +2214,13 @@
     getCurrentSceneId: () => editorState.sceneId,
     getCurrentMetrics: () => countMetrics(editorPlainText()),
     getCurrentRevision: () => editorState.serverRevision,
+    hasUnsentChanges: () => Boolean(editorState.queue.length > 0 || editorState.processing),
+    kickOfflineSync: () => processQueue(),
+    checkServerRevisionOnResume,
+    downloadEmergencyDraft,
+    refreshEditLockStatus,
+    prefetchAllScenesForOffline,
+    lockAndReleaseEditLock,
+    requestUnlockWithHandover,
   };
 })();

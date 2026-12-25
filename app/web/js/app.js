@@ -6,7 +6,9 @@
   const { $, escapeHtml, formatNumber, formatRelativeTime, showToast } = BW.util;
 
   function isMobileUi() {
-    if (document.body?.classList?.contains("platform-android")) return true;
+    if (document.body?.classList?.contains("platform-android") || document.body?.classList?.contains("platform-android-shell")) {
+      return true;
+    }
     return Boolean(typeof window.matchMedia === "function" && window.matchMedia("(max-width: 720px)")?.matches);
   }
 
@@ -145,6 +147,8 @@
         chk.checked = false;
         chk.disabled = true;
       });
+    } else if (BW.state.appMode === "server") {
+      document.body.classList.add("platform-web");
     }
     BW.state.appState = data.app_state || BW.state.appState;
     applyTheme(BW.state.appState.theme, BW.state.appState.palette);
@@ -162,7 +166,7 @@
             ? "· [공용 PC 임시 모드]"
             : (BW.state.appMode === "android"
               ? `· [안드로이드${BW.state.androidVersionCode ? ` APK #${BW.state.androidVersionCode}` : ""}]`
-              : ""));
+              : (BW.state.appMode === "server" ? "· [웹 서버 모드]" : "")));
     }
     if ($("githubRepoInput")) {
       $("githubRepoInput").value = BW.state.appState.github_repo || "";
@@ -211,8 +215,13 @@
     } else {
       BW.editor.clearScene("활성 씬이 없습니다. 목차에서 새 씬을 추가하세요.");
     }
+    if (BW.platform === "web" || BW.state.appMode === "server") {
+      await BW.editor?.refreshEditLockStatus?.(data.edit_lock || null);
+      setTimeout(() => BW.editor?.prefetchAllScenesForOffline?.(), 300);
+    }
     BW.publish?.refresh();
     BW.backup?.refresh();
+    BW.backup?.refreshServerConnectionUi?.();
   }
 
   let _syncSidebarArrows = () => {};
@@ -252,6 +261,9 @@
 
   function handleAndroidBack() {
     if (BW.ui?.closeActiveDialog?.()) return true;
+    if ($("conflictResolveModal") && !$("conflictResolveModal").classList.contains("hidden")) {
+      return true;
+    }
     const modalIds = [
       "updatePromptModal",
       "qrDownloadModal",
@@ -629,7 +641,7 @@
       });
     });
     document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
-      if (backdrop.id === "dialogModal" || backdrop.id === "googleLoginModal" || backdrop.id === "shutdownModal") return;
+      if (backdrop.id === "dialogModal" || backdrop.id === "googleLoginModal" || backdrop.id === "shutdownModal" || backdrop.id === "conflictResolveModal") return;
       backdrop.addEventListener("click", (e) => {
         if (e.target !== backdrop) return;
         backdrop.classList.add("hidden");
@@ -944,11 +956,28 @@
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         syncGdriveAuthOnResume();
+        if (BW.platform === "web") {
+          BW.editor?.refreshEditLockStatus?.();
+          if (BW.editor?.hasUnsentChanges?.()) BW.editor?.kickOfflineSync?.();
+          else BW.editor?.checkServerRevisionOnResume?.();
+        }
       }
     });
     if (typeof window.addEventListener === "function") {
+      window.addEventListener("online", () => {
+        if (BW.platform === "web") {
+          BW.editor?.refreshEditLockStatus?.();
+          if (BW.editor?.hasUnsentChanges?.()) {
+            showToast("네트워크가 복구되어 오프라인 편집본을 동기화합니다.", "info");
+          }
+          BW.editor?.kickOfflineSync?.();
+        }
+      });
       window.addEventListener("focus", () => {
         syncGdriveAuthOnResume();
+        if (BW.platform === "web") {
+          BW.editor?.refreshEditLockStatus?.();
+        }
       });
     }
 
@@ -1057,6 +1086,7 @@
       }
       if (e.key === "Escape") {
         if (!$("shutdownModal")?.classList.contains("hidden")) return;
+        if (!$("conflictResolveModal")?.classList.contains("hidden")) return;
         if (BW.ui?.closeActiveDialog?.()) return;
         if (!$("googleLoginModal")?.classList.contains("hidden")) {
           $("googleLoginModal")?.classList.add("hidden");
@@ -1203,7 +1233,16 @@
       bindGlobalUi();
 
       await BW.api.waitForBridge();
-      const boot = await BW.api.callApi("get_bootstrap");
+      let boot = await BW.api.callApi("get_bootstrap");
+      if ((!boot || !boot.ok) && boot?.network_error && BW.platform === "web") {
+        const cachedBoot = await BW.offline?.getSnapshot?.("bootstrap");
+        if (cachedBoot && cachedBoot.ok) {
+          boot = cachedBoot;
+          showToast("오프라인 모드로 열렸습니다 (연결 복구 시 자동 동기화).", "info");
+        }
+      } else if (boot && boot.ok && BW.platform === "web") {
+        await BW.offline?.saveSnapshot?.("bootstrap", boot);
+      }
       await applyBootstrapPayload(boot);
       if (boot && boot.ok) {
         setTimeout(() => runBackgroundStartupChecks(boot), 400);

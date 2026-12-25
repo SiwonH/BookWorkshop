@@ -354,6 +354,39 @@
     return res;
   }
 
+  async function refreshServerConnectionUi() {
+    const statusLine = $("serverConnStatusLine");
+    const controlsWrap = $("serverConnControlsWrap");
+    const browserNote = $("serverConnBrowserNote");
+    const urlInput = $("serverUrlInput");
+    const switchLocalBtn = $("switchLocalModeBtn");
+    if (!statusLine) return;
+
+    const shellInfo = BW.shell ? await BW.shell.getInfo() : { kind: "browser", client_mode: "local", server_url: "" };
+    const isRemoteMode = BW.platform === "web" || BW.state.appMode === "server";
+
+    if (shellInfo.kind === "browser") {
+      statusLine.textContent = "현재 모드: 웹 브라우저 직접 접속 (단일 journal.db)";
+      controlsWrap?.classList.add("hidden");
+      browserNote?.classList.remove("hidden");
+      return;
+    }
+
+    controlsWrap?.classList.remove("hidden");
+    browserNote?.classList.add("hidden");
+    const currentUrl = String(shellInfo.server_url || BW.state.appState?.server_url || "").trim();
+    if (urlInput && currentUrl && !urlInput.value) {
+      urlInput.value = currentUrl;
+    }
+    if (isRemoteMode) {
+      statusLine.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 내 서버 모드 연결됨</span> · <code>${escapeHtml(currentUrl || (window.location?.origin || ""))}</code>`;
+      switchLocalBtn?.classList.remove("hidden");
+    } else {
+      statusLine.textContent = "현재 모드: 로컬 단독 모드 (기기 내부 journal.db)";
+      switchLocalBtn?.classList.add("hidden");
+    }
+  }
+
   async function refresh() {
     if ($("appVersionBadge")) {
       $("appVersionBadge").textContent = `v${BW.state.appVersion || "1.0.0"}`;
@@ -367,6 +400,7 @@
     const res = await BW.api.callApi("get_backup_status");
     renderStatus(res);
     loadInstallerDownloads(false);
+    refreshServerConnectionUi();
   }
 
   function bindBackupEvents() {
@@ -610,10 +644,82 @@
         BW.app.switchView("write");
       }
     });
+
+    $("testServerConnBtn")?.addEventListener("click", async () => {
+      const rawUrl = $("serverUrlInput")?.value.trim() || "";
+      const out = $("serverConnTestResult");
+      if (!rawUrl) return showToast("서버 주소를 입력하세요.", "error");
+      if (out) out.textContent = "연결 확인 중…";
+      if (BW.platform === "web" || BW.state.appMode === "server") {
+        try {
+          const clean = rawUrl.replace(/\/+$/, "");
+          const t0 = Date.now();
+          const resp = await fetch(`${clean}/api/health`, { cache: "no-store" });
+          const data = await resp.json();
+          const ms = Date.now() - t0;
+          if (!data || !data.ok || data.mode !== "server") {
+            throw new Error("BookWorkshop 서버 응답이 올바르지 않습니다.");
+          }
+          if (out) out.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 연결 성공</span> (v${escapeHtml(data.version || "")}, ${ms}ms)`;
+        } catch (err) {
+          if (out) out.innerHTML = `<span style="color:var(--danger);">✗ 연결 실패: ${escapeHtml(err && err.message ? err.message : err)}</span>`;
+        }
+        return;
+      }
+      const res = await BW.api.callApi("test_server_connection", rawUrl);
+      if (!res || !res.ok) {
+        if (out) out.innerHTML = `<span style="color:var(--danger);">✗ ${escapeHtml(res?.error || "연결 실패")}</span>`;
+        return showToast(res?.error || "서버 연결 실패", "error");
+      }
+      if ($("serverUrlInput")) $("serverUrlInput").value = res.normalized_url || rawUrl;
+      if (out) {
+        out.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 연결 성공</span> (v${escapeHtml(res.version || "")}, ${res.latency_ms}ms${res.auth_required ? ", 비밀번호 보호됨" : ""})`;
+      }
+    });
+
+    $("connectServerModeBtn")?.addEventListener("click", async () => {
+      const rawUrl = $("serverUrlInput")?.value.trim() || "";
+      if (!rawUrl) return showToast("서버 주소를 입력하세요.", "error");
+      if (BW.editor?.flushCurrent) await BW.editor.flushCurrent();
+      const shellInfo = BW.shell ? await BW.shell.getInfo() : { kind: "browser" };
+      if (shellInfo.kind === "android" || (shellInfo.kind === "desktop" && (BW.platform === "web" || BW.state.appMode === "server"))) {
+        const sr = await BW.shell.setServerConfig("server", rawUrl);
+        if (!sr || !sr.ok) return showToast(sr?.error || "서버 모드 전환 실패", "error");
+        showToast(sr.message || "서버 모드로 전환합니다.", "success");
+        return;
+      }
+      const res = await BW.api.callApi("set_server_connection", "server", rawUrl);
+      if (!res || !res.ok) return showToast(res?.error || "설정 저장 실패", "error");
+      const ok = await BW.ui.confirmDialog({
+        title: "내 서버 모드로 전환",
+        message: `설정을 저장했습니다.\n${res.server_url}\n지금 앱을 다시 실행해 서버에 연결할까요?`,
+        confirmText: "지금 재실행",
+        cancelText: "나중에",
+      });
+      if (ok) {
+        const rl = await BW.api.callApi("relaunch_app");
+        if (rl?.message) showToast(rl.message, "info");
+      }
+    });
+
+    $("switchLocalModeBtn")?.addEventListener("click", async () => {
+      const ok = await BW.ui.confirmDialog({
+        title: "로컬 모드로 돌아가기",
+        message: "앱을 다시 실행해 기기 내부 로컬 모드로 전환할까요?",
+        confirmText: "로컬 모드로 전환",
+        cancelText: "취소",
+      });
+      if (!ok) return;
+      if (BW.editor?.flushCurrent) await BW.editor.flushCurrent();
+      const sr = await BW.shell.switchToLocalMode();
+      if (!sr || !sr.ok) return showToast(sr?.error || "로컬 모드 전환 실패", "error");
+      if (sr.message) showToast(sr.message, "info");
+    });
   }
 
   BW.backup = {
     refresh,
+    refreshServerConnectionUi,
     checkForUpdates,
     bindBackupEvents,
     setLoginError,

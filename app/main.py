@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import inspect
 import json
@@ -12,6 +13,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -142,6 +145,19 @@ class WorkshopAPI:
         self._allow_close: bool = False
         self._skip_close_backup: bool = False
         self._shutdown_done: bool = False
+        self._edit_lock_guard = threading.RLock()
+        self._edit_lock_stale_sec: float = 45.0
+        self._edit_lock: dict[str, Any] = {
+            "holder_id": "",
+            "holder_label": "",
+            "epoch": 0,
+            "acquired_at": "",
+            "heartbeat_at": 0.0,
+            "heartbeat_iso": "",
+            "handover_requester_id": "",
+            "handover_requester_label": "",
+            "handover_requested_at": 0.0,
+        }
         if self.app_mode != "guest":
             self._try_load_last_book()
 
@@ -314,8 +330,13 @@ class WorkshopAPI:
                     "auto_backup_interval_min": int(state.get("auto_backup_interval_min", 15)),
                     "github_repo": str(state.get("github_repo") or ""),
                     "auto_check_updates": bool(state.get("auto_check_updates", True)),
+                    "client_mode": str(state.get("client_mode") or "local"),
+                    "server_url": str(state.get("server_url") or ""),
                 },
             }
+            if self.app_mode == "server":
+                with self._edit_lock_guard:
+                    payload["edit_lock"] = self._snapshot_edit_lock_locked("")
             if has_book:
                 _, store = self._require_book()
                 payload["book"] = self._build_tree_payload()
@@ -589,6 +610,274 @@ class WorkshopAPI:
             except Exception as exc:
                 return self._err(exc)
 
+    @staticmethod
+    def _normalize_server_url(raw_url: str) -> str:
+        clean = str(raw_url or "").strip()
+        if not clean:
+            raise ValueError("서버 주소를 입력하세요. (예: https://book.example.com)")
+        parsed = urllib.parse.urlparse(clean)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("http:// 또는 https://로 시작하는 올바른 서버 주소를 입력하세요.")
+        return clean.rstrip("/")
+
+    def _snapshot_edit_lock_locked(self, client_id: str = "") -> dict[str, Any]:
+        cid = str(client_id or "").strip()
+        lk = self._edit_lock
+        now = time.monotonic()
+        req_id = str(lk.get("handover_requester_id") or "")
+        req_at = float(lk.get("handover_requested_at") or 0.0)
+        if req_id and (now - req_at) > 30.0:
+            lk["handover_requester_id"] = ""
+            lk["handover_requester_label"] = ""
+            lk["handover_requested_at"] = 0.0
+            req_id = ""
+        holder_id = str(lk.get("holder_id") or "")
+        hb_at = float(lk.get("heartbeat_at") or 0.0)
+        last_seen_sec = round(max(0.0, now - hb_at), 1) if (holder_id and hb_at > 0.0) else 0.0
+        holder_stale = bool(holder_id and hb_at > 0.0 and (now - hb_at) >= self._edit_lock_stale_sec)
+        req_label = str(lk.get("handover_requester_label") or "")
+        return {
+            "enabled": self.app_mode == "server",
+            "has_holder": bool(holder_id),
+            "held_by_me": bool(holder_id and cid and holder_id == cid),
+            "locked_by_other": bool(holder_id and holder_id != cid),
+            "holder_id": holder_id,
+            "holder_label": str(lk.get("holder_label") or ""),
+            "epoch": int(lk.get("epoch") or 0),
+            "acquired_at": str(lk.get("acquired_at") or ""),
+            "holder_heartbeat_iso": str(lk.get("heartbeat_iso") or ""),
+            "holder_last_seen_sec": last_seen_sec,
+            "holder_stale": holder_stale,
+            "handover_requested_by_other": bool(req_id and req_id != cid),
+            "handover_requester_id": req_id,
+            "handover_requester_label": req_label,
+        }
+
+    def get_edit_lock_status(self, client_id: str = "") -> dict[str, Any]:
+        with self._edit_lock_guard:
+            return self._ok(**self._snapshot_edit_lock_locked(client_id))
+
+    def request_edit_lock(self, client_id: str, client_label: str = "", force: bool = False) -> dict[str, Any]:
+        if self.app_mode != "server":
+            return self._ok(
+                status="granted",
+                enabled=False,
+                epoch=0,
+                held_by_me=True,
+                locked_by_other=False,
+            )
+        cid = str(client_id or "").strip()
+        if not cid:
+            return self._err("유효한 기기 식별자(client_id)가 필요합니다.")
+        label = str(client_label or "다른 기기").strip()[:60] or "다른 기기"
+        with self._edit_lock_guard:
+            lk = self._edit_lock
+            now = time.monotonic()
+            prev_holder = str(lk.get("holder_id") or "")
+            if not prev_holder or prev_holder == cid or bool(force):
+                if prev_holder != cid:
+                    lk["epoch"] = int(lk.get("epoch") or 0) + 1
+                    lk["acquired_at"] = now_iso()
+                lk["holder_id"] = cid
+                lk["holder_label"] = label
+                lk["heartbeat_at"] = now
+                lk["heartbeat_iso"] = now_iso()
+                lk["handover_requester_id"] = ""
+                lk["handover_requester_label"] = ""
+                lk["handover_requested_at"] = 0.0
+                return self._ok(
+                    status="granted",
+                    forced=bool(force and prev_holder and prev_holder != cid),
+                    **self._snapshot_edit_lock_locked(cid),
+                )
+            lk["handover_requester_id"] = cid
+            lk["handover_requester_label"] = label
+            lk["handover_requested_at"] = now
+            return self._ok(
+                status="waiting",
+                **self._snapshot_edit_lock_locked(cid),
+            )
+
+    def heartbeat_edit_lock(self, client_id: str, expected_epoch: int = 0) -> dict[str, Any]:
+        if self.app_mode != "server":
+            return self._ok(
+                enabled=False,
+                still_holder=True,
+                handover_requested=False,
+                revoked=False,
+                epoch=0,
+            )
+        cid = str(client_id or "").strip()
+        exp = int(expected_epoch or 0)
+        with self._edit_lock_guard:
+            lk = self._edit_lock
+            snap_before = self._snapshot_edit_lock_locked(cid)
+            holder_id = str(lk.get("holder_id") or "")
+            epoch = int(lk.get("epoch") or 0)
+            if cid and holder_id == cid and (exp in (0, epoch)):
+                lk["heartbeat_at"] = time.monotonic()
+                lk["heartbeat_iso"] = now_iso()
+                snap = self._snapshot_edit_lock_locked(cid)
+                return self._ok(
+                    still_holder=True,
+                    revoked=False,
+                    handover_requested=bool(snap["handover_requested_by_other"]),
+                    **snap,
+                )
+            return self._ok(
+                still_holder=False,
+                revoked=True,
+                handover_requested=False,
+                **snap_before,
+            )
+
+    def release_edit_lock(self, client_id: str) -> dict[str, Any]:
+        cid = str(client_id or "").strip()
+        with self._lock:
+            if self.editor_store is not None:
+                try:
+                    self.editor_store.flush_all()
+                except Exception:
+                    pass
+        with self._edit_lock_guard:
+            lk = self._edit_lock
+            now = time.monotonic()
+            holder_id = str(lk.get("holder_id") or "")
+            req_id = str(lk.get("handover_requester_id") or "")
+            req_label = str(lk.get("handover_requester_label") or "") or "다른 기기"
+            req_at = float(lk.get("handover_requested_at") or 0.0)
+            if cid and holder_id == cid:
+                if req_id and req_id != cid and (now - req_at) <= 30.0:
+                    lk["epoch"] = int(lk.get("epoch") or 0) + 1
+                    lk["holder_id"] = req_id
+                    lk["holder_label"] = req_label
+                    lk["acquired_at"] = now_iso()
+                    lk["heartbeat_at"] = now
+                    lk["heartbeat_iso"] = now_iso()
+                else:
+                    lk["holder_id"] = ""
+                    lk["holder_label"] = ""
+                    lk["acquired_at"] = ""
+                    lk["heartbeat_at"] = 0.0
+                    lk["heartbeat_iso"] = ""
+                lk["handover_requester_id"] = ""
+                lk["handover_requester_label"] = ""
+                lk["handover_requested_at"] = 0.0
+            elif cid and req_id == cid:
+                lk["handover_requester_id"] = ""
+                lk["handover_requester_label"] = ""
+                lk["handover_requested_at"] = 0.0
+            return self._ok(released=True, **self._snapshot_edit_lock_locked(cid))
+
+    def export_offline_cache_bundle(self, known_revisions: dict[str, int] | None = None) -> dict[str, Any]:
+        with self._lock:
+            try:
+                bm, store = self._require_book()
+                book = bm.get_book()
+                known = known_revisions if isinstance(known_revisions, dict) else {}
+                all_scene_ids: list[str] = []
+                scenes_out: list[dict[str, Any]] = []
+                seen: set[str] = set()
+                candidate_ids = [item["scene_id"] for item in bm.all_active_scenes()] + [
+                    str(sc.get("id") or "") for sc in book.get("hold_scenes", [])
+                ]
+                for sid in candidate_ids:
+                    if not sid or sid in seen:
+                        continue
+                    seen.add(sid)
+                    try:
+                        doc = store.ensure_scene(sid)
+                    except FileNotFoundError:
+                        continue
+                    all_scene_ids.append(sid)
+                    prev_rev = known.get(sid)
+                    if prev_rev is not None and int(prev_rev) == int(doc["revision"]):
+                        continue
+                    scenes_out.append({
+                        "scene_id": sid,
+                        "document": {
+                            "scene_id": sid,
+                            "content": doc["content"],
+                            "revision": doc["revision"],
+                            "disk_revision": doc["disk_revision"],
+                            "dirty": doc["dirty"],
+                            "content_hash": doc["content_hash"],
+                        },
+                        "indents": store.get_line_indents(sid),
+                        "meta": bm.find_scene(sid),
+                    })
+                return self._ok(
+                    total_scenes=len(all_scene_ids),
+                    updated_count=len(scenes_out),
+                    all_scene_ids=all_scene_ids,
+                    scenes=scenes_out,
+                )
+            except Exception as exc:
+                return self._err(exc)
+
+    def test_server_connection(self, server_url: str) -> dict[str, Any]:
+        try:
+            norm_url = self._normalize_server_url(server_url)
+            req = urllib.request.Request(
+                f"{norm_url}/api/health",
+                headers={"Accept-Encoding": "gzip", "Accept": "application/json"},
+                method="GET",
+            )
+            t0 = time.monotonic()
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                raw = resp.read()
+                encoding = str(resp.headers.get("Content-Encoding") or "").lower()
+            latency_ms = int(round((time.monotonic() - t0) * 1000))
+            if "gzip" in encoding:
+                raw = gzip.decompress(raw)
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict) or not parsed.get("ok") or parsed.get("mode") != "server":
+                return self._err("BookWorkshop 서버 응답(/api/health)이 올바르지 않습니다.")
+            return self._ok(
+                normalized_url=norm_url,
+                version=str(parsed.get("version") or ""),
+                auth_required=bool(parsed.get("auth_required")),
+                latency_ms=latency_ms,
+            )
+        except Exception as exc:
+            return self._err(f"서버 연결 실패: {exc}")
+
+    def set_server_connection(self, mode: str, server_url: str = "") -> dict[str, Any]:
+        with self._lock:
+            try:
+                clean_mode = str(mode or "local").strip().lower()
+                if clean_mode not in ("local", "server"):
+                    raise ValueError("연결 모드는 local 또는 server여야 합니다.")
+                norm_url = self._normalize_server_url(server_url) if clean_mode == "server" else str(server_url or "").strip().rstrip("/")
+                self.app_state.update(client_mode=clean_mode, server_url=norm_url)
+                return self._ok(client_mode=clean_mode, server_url=norm_url, restart_required=True)
+            except Exception as exc:
+                return self._err(exc)
+
+    def relaunch_app(self) -> dict[str, Any]:
+        with self._lock:
+            try:
+                if self.app_mode == "android":
+                    if self.editor_store is not None:
+                        try:
+                            self.editor_store.flush_all()
+                        except Exception:
+                            pass
+                    if self._android_restart_cb is not None:
+                        self._android_restart_cb()
+                        return self._ok(restarting=True)
+                    return self._ok(dev_mode=True, message="설정이 저장되었습니다. 앱을 다시 실행하면 적용됩니다.")
+                if not getattr(sys, "frozen", False):
+                    return self._ok(dev_mode=True, message="설정이 저장되었습니다. 앱을 다시 실행하면 적용됩니다.")
+                self._allow_close = True
+                self.shutdown(run_close_backup=True)
+                launch_windows_relaunch(Path(sys.executable).resolve(), os.getpid())
+                if self._window is not None:
+                    threading.Timer(0.15, self._window.destroy).start()
+                return self._ok(restarting=True)
+            except Exception as exc:
+                return self._err(exc)
+
     def apply_operation(
         self,
         scene_id: str,
@@ -596,10 +885,32 @@ class WorkshopAPI:
         start_offset: int,
         delete_count: int,
         insert_text: str,
+        client_id: str = "",
+        lock_epoch: int = 0,
     ) -> dict[str, Any]:
         with self._lock:
             try:
                 _, store = self._require_book()
+                cid = str(client_id or "").strip()
+                if self.app_mode == "server" and cid:
+                    other_holder_label = ""
+                    with self._edit_lock_guard:
+                        lk = self._edit_lock
+                        holder_id = str(lk.get("holder_id") or "")
+                        if holder_id == cid:
+                            lk["heartbeat_at"] = time.monotonic()
+                            lk["heartbeat_iso"] = now_iso()
+                        elif holder_id:
+                            other_holder_label = str(lk.get("holder_label") or "다른 기기")
+                    if other_holder_label:
+                        doc = store.ensure_scene(scene_id)
+                        if int(base_revision) == int(doc["revision"]):
+                            return {
+                                "ok": False,
+                                "lock_lost": True,
+                                "holder_label": other_holder_label,
+                                "error": f"{other_holder_label}에서 집필 중입니다. 편집권을 가져온 뒤 동기화하세요.",
+                            }
                 res = store.apply_operation(
                     scene_id=scene_id,
                     base_revision=int(base_revision),
@@ -1018,14 +1329,72 @@ class WorkshopAPI:
         except Exception as exc:
             return self._err(exc)
 
+    def get_scene_revision(self, scene_id: str) -> dict[str, Any]:
+        with self._lock:
+            try:
+                bm, store = self._require_book()
+                doc = store.ensure_scene(scene_id)
+                return self._ok(
+                    scene_id=scene_id,
+                    revision=int(doc["revision"]),
+                    disk_revision=int(doc["disk_revision"]),
+                    dirty=bool(doc["dirty"]),
+                    book_dir=str(bm.book_dir),
+                )
+            except Exception as exc:
+                return self._err(exc)
+
+    def force_overwrite_scene(self, scene_id: str, new_content: str, label: str = "충돌 전 자동 백업") -> dict[str, Any]:
+        with self._lock:
+            try:
+                _, store = self._require_book()
+                doc = store.ensure_scene(scene_id)
+                store.create_snapshot(scene_id, "milestone", label=str(label or "충돌 전 자동 백업"))
+                cur_text = str(doc["content"])
+                op_res = store.apply_operation(
+                    scene_id=scene_id,
+                    base_revision=int(doc["revision"]),
+                    start_offset=0,
+                    delete_count=len(cur_text),
+                    insert_text=str(new_content or ""),
+                    event_type="restore",
+                )
+                if op_res.get("conflict"):
+                    return self._ok(**op_res)
+                flushed = store.flush_scene(scene_id)
+                self._notify_backup_change()
+                return self._ok(
+                    document=flushed,
+                    state={
+                        "revision": flushed["revision"],
+                        "disk_revision": flushed["disk_revision"],
+                        "dirty": flushed["dirty"],
+                        "metrics": flushed["metrics"],
+                    },
+                )
+            except Exception as exc:
+                return self._err(exc)
+
     def open_path_in_explorer(self, file_path: str) -> dict[str, Any]:
         with self._lock:
             try:
                 bm, _ = self._require_book()
                 target = Path(str(file_path or "")).resolve()
-                target.relative_to(bm.book_dir.resolve())
+                rel = target.relative_to(bm.book_dir.resolve())
                 if not target.exists():
                     raise FileNotFoundError("대상 파일 또는 폴더를 찾을 수 없습니다.")
+                if self.app_mode == "server":
+                    if target.is_file():
+                        return self._ok(
+                            path=str(target),
+                            filename=target.name,
+                            download_url=f"/api/download?rel={urllib.parse.quote(rel.as_posix())}",
+                        )
+                    return self._ok(
+                        path=str(target),
+                        unsupported=True,
+                        message="서버 모드에서는 개별 파일 버튼을 눌러 내려받으세요.",
+                    )
                 if sys.platform == "win32":
                     if target.is_file():
                         subprocess.Popen(f'explorer /select,"{target}"')
@@ -1834,7 +2203,66 @@ class JsApiProxy:
             setattr(self, name, getattr(api, name))
 
 
-def run_app(debug: bool = False, *, test_mode: bool = False, guest_mode: bool = False) -> int:
+class DesktopShellBridge:
+    """Minimal native bridge exposed when Desktop EXE runs in remote server shell mode."""
+
+    def __init__(self, app_state: AppStateStore, server_url: str) -> None:
+        self._app_state = app_state
+        self._server_url = str(server_url or "").strip().rstrip("/")
+        self._window: Any = None
+
+    def attach_window(self, window: Any) -> None:
+        self._window = window
+
+    def get_shell_info(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "platform": "desktop",
+            "client_mode": "server",
+            "server_url": self._server_url,
+        }
+
+    def _relaunch_or_notice(self) -> dict[str, Any]:
+        if not getattr(sys, "frozen", False):
+            return {"ok": True, "dev_mode": True, "message": "설정이 저장되었습니다. 앱을 다시 실행하면 적용됩니다."}
+        launch_windows_relaunch(Path(sys.executable).resolve(), os.getpid())
+        if self._window is not None:
+            threading.Timer(0.15, self._window.destroy).start()
+        return {"ok": True, "restarting": True}
+
+    def switch_to_local_mode(self) -> dict[str, Any]:
+        self._app_state.update(client_mode="local")
+        return self._relaunch_or_notice()
+
+    def set_server_url(self, server_url: str) -> dict[str, Any]:
+        try:
+            norm = WorkshopAPI._normalize_server_url(server_url)
+            self._server_url = norm
+            self._app_state.update(client_mode="server", server_url=norm)
+            return self._relaunch_or_notice()
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def open_external_url(self, url: str) -> dict[str, Any]:
+        clean = str(url or "").strip()
+        if not clean.startswith(("http://", "https://")):
+            return {"ok": False, "error": "허용되지 않은 URL입니다."}
+        try:
+            import webbrowser
+
+            webbrowser.open(clean)
+            return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+
+def run_app(
+    debug: bool = False,
+    *,
+    test_mode: bool = False,
+    guest_mode: bool = False,
+    force_local: bool = False,
+) -> int:
     """Launch BookWorkshop Lite with single-instance lock and PyWebView2 js_api."""
     if webview is None:
         print("pywebview가 설치되어 있지 않아 데스크톱 GUI를 실행할 수 없습니다.", file=sys.stderr)
@@ -1863,6 +2291,34 @@ def run_app(debug: bool = False, *, test_mode: bool = False, guest_mode: bool = 
     if not lock.acquire():
         SingleInstanceLock.focus_existing_window(window_title)
         return 0
+
+    if app_mode == "normal" and not force_local:
+        app_state_store = AppStateStore(global_dir)
+        cfg = app_state_store.load()
+        remote_url = str(cfg.get("server_url") or "").strip().rstrip("/")
+        if cfg.get("client_mode") == "server" and remote_url.startswith(("http://", "https://")):
+            try:
+                shell_bridge = DesktopShellBridge(app_state_store, remote_url)
+                window = webview.create_window(
+                    title=f"BookWorkshop (서버) — {remote_url}",
+                    url=remote_url,
+                    js_api=shell_bridge,
+                    width=1400,
+                    height=900,
+                    min_size=(820, 600),
+                    text_select=True,
+                    zoomable=True,
+                )
+                shell_bridge.attach_window(window)
+                storage_dir = global_dir / "webview_remote"
+                storage_dir.mkdir(parents=True, exist_ok=True)
+                webview.start(private_mode=False, storage_path=str(storage_dir), debug=debug)
+                return 0
+            except Exception as exc:
+                _show_error_dialog("BookWorkshop 서버 연결 오류", f"서버 모드를 열지 못했습니다:\n{exc}")
+                return 1
+            finally:
+                lock.release()
 
     api: WorkshopAPI | None = None
     try:
@@ -2070,8 +2526,12 @@ def run_background_backup(
 
 
 def cli_main(argv: list[str] | None = None) -> int:
-    """Dispatch CLI flags (--bg-backup, --self-test, --debug, --test-mode, --guest)."""
+    """Dispatch CLI flags (--server, --bg-backup, --self-test, --debug, --test-mode, --guest)."""
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--server" in args:
+        from app.web_server import run_server
+
+        return run_server(args)
     if "--bg-backup" in args:
         book_arg = ""
         global_arg = ""
@@ -2095,6 +2555,7 @@ def cli_main(argv: list[str] | None = None) -> int:
         debug="--debug" in args,
         test_mode="--test-mode" in args,
         guest_mode="--guest" in args,
+        force_local="--local" in args,
     )
 
 

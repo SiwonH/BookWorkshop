@@ -3,10 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#FAF6F7">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
   <title>BookWorkshop</title>
   <link rel="stylesheet" href="styles/themes.css">
   <link rel="stylesheet" href="styles/layout.css">
   <script defer src="js/bridge.js"></script>
+  <script defer src="js/offline_outbox.js"></script>
   <script defer src="js/macros.js"></script>
   <script defer src="js/tree.js"></script>
   <script defer src="js/editor.js"></script>
@@ -110,6 +114,15 @@
           </div>
         </div>
 
+        <!-- 단일 편집권 잠금 배너 -->
+        <div class="edit-lock-banner hidden" id="editLockBanner" role="status" aria-live="polite">
+          <div class="edit-lock-banner-info">
+            <span class="edit-lock-icon" id="editLockBannerIcon">🔒</span>
+            <span class="edit-lock-text" id="editLockBannerText">읽기 전용 모드 · 잠금을 해제하면 집필을 시작할 수 있습니다.</span>
+          </div>
+          <button class="btn-primary edit-lock-action-btn" id="editLockActionBtn" type="button">🔓 잠금 풀고 집필 시작</button>
+        </div>
+
         <!-- 에디터 본문 영역 -->
         <div class="editor-scroll" id="editorScroll">
           <div class="paper-sheet" id="singleSceneSheet">
@@ -130,6 +143,7 @@
 
         <footer class="editor-footer">
           <div class="status-pill" id="saveStatusPill"><i></i><span id="saveStatusText">준비 중</span></div>
+          <button class="mini-btn hidden" id="offlineEmergencyExportBtn" type="button" title="오프라인 미전송 원고를 기기에 .md 파일로 즉시 저장">💾 .md 임시저장</button>
           <div class="macro-hint" id="macroStatusText"></div>
           <div class="selection-footer-badge hidden" id="footerSelectionBadge"></div>
           <div id="footerMetricsText">현재 0자 · 공백 제외 0자 · r0</div>
@@ -441,6 +455,26 @@
             <div id="installerDownloadsList" class="installer-downloads-list">
               <div style="font-size:12.5px; color:var(--muted);">설치 파일 링크를 확인하는 중…</div>
             </div>
+          </div>
+        </div>
+
+        <div class="panel-card" id="serverConnectionCard">
+          <h2>6. 내 서버 연결 모드 (단일 journal.db)</h2>
+          <div id="serverConnStatusLine" style="font-size:13px; color:var(--muted);">현재 모드: 로컬 단독 모드</div>
+          <div id="serverConnControlsWrap" style="display:flex; flex-direction:column; gap:10px;">
+            <div class="field-group">
+              <label>서버 주소 (UserLAnd · Cloudflare Tunnel 등)</label>
+              <input class="field-input" id="serverUrlInput" type="url" placeholder="https://book.example.com">
+            </div>
+            <div class="panel-actions">
+              <button class="btn-secondary" id="testServerConnBtn" type="button">연결 테스트</button>
+              <button class="btn-primary" id="connectServerModeBtn" type="button">🌐 내 서버 모드로 전환</button>
+              <button class="btn-secondary hidden" id="switchLocalModeBtn" type="button">💻 로컬 모드로 돌아가기</button>
+            </div>
+            <div id="serverConnTestResult" style="font-size:12.5px; color:var(--muted);"></div>
+          </div>
+          <div id="serverConnBrowserNote" class="hidden" style="font-size:12.5px; color:var(--muted);">
+            브라우저에서 서버에 직접 접속 중입니다. 기존 PC .exe 또는 Android 앱에서도 서버 주소를 입력하면 동일한 단일 <code>journal.db</code>에 연결됩니다.
           </div>
         </div>
       </div>
@@ -806,6 +840,35 @@
   </div>
 </div>
 
+<!-- 오프라인/멀티기기 충돌 해결 모달 -->
+<div class="modal-backdrop hidden" id="conflictResolveModal" role="dialog" aria-modal="true" style="z-index:116;">
+  <div class="modal-card wide">
+    <div class="modal-head">
+      <h2>⚠️ 원고 버전 충돌 감지</h2>
+    </div>
+    <div class="modal-body">
+      <div id="conflictMetaText" style="font-size:13.5px; line-height:1.6; color:var(--text);"></div>
+      <div class="conflict-compare-grid">
+        <div class="conflict-pane">
+          <strong style="font-size:12.5px; color:var(--warn);">내 오프라인/현재 편집본</strong>
+          <pre class="conflict-preview-box" id="conflictLocalPreview"></pre>
+        </div>
+        <div class="conflict-pane">
+          <strong style="font-size:12.5px; color:var(--accent);">서버 최신본</strong>
+          <pre class="conflict-preview-box" id="conflictServerPreview"></pre>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between; flex-wrap:wrap; gap:8px;">
+      <button class="btn-secondary" id="conflictDownloadMdBtn" type="button">💾 내 편집본 .md 저장</button>
+      <div class="field-row" style="gap:8px; flex-wrap:wrap;">
+        <button class="btn-secondary" id="conflictKeepServerBtn" type="button">서버 최신본 유지 (내 글 서랍 보관)</button>
+        <button class="btn-primary" id="conflictUseLocalBtn" type="button">내 편집본으로 덮어쓰기 (서버본 백업)</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- 공통 입력 / 확인 모달 -->
 <div class="modal-backdrop hidden" id="dialogModal" role="dialog" aria-modal="true" style="z-index:115;">
   <div class="modal-card dialog-sm">
@@ -850,10 +913,11 @@
   </div>
 </div>
 
-<!-- 모바일 집중 모드 해제 버튼 & 오버레이 딤 -->
+<!-- 모바일 집중 모드 해제 버튼 & 엄지용 잠금 해제 버튼 & 오버레이 딤 -->
 <button class="mobile-focus-exit mobile-only hidden" id="mobileFocusExitBtn" type="button" title="집중 모드 해제">
   <span>⛶</span><span>나가기</span>
 </button>
+<button class="mobile-unlock-fab mobile-only hidden" id="mobileUnlockFab" type="button">🔓 잠금 해제</button>
 <div class="mobile-dim mobile-only hidden" id="mobileDim"></div>
 
 <!-- 토스트 -->
