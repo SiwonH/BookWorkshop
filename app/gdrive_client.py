@@ -135,6 +135,10 @@ class GDriveAuthStore:
             self.global_dir.mkdir(parents=True, exist_ok=True)
             payload = {"client_id": clean_id, "client_secret": clean_secret}
             self.client_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            try:
+                os.chmod(self.client_path, 0o600)
+            except OSError:
+                pass
             return payload
 
     def import_client_json(self, json_path: Path) -> dict[str, Any]:
@@ -173,6 +177,10 @@ class GDriveAuthStore:
             else:
                 self.global_dir.mkdir(parents=True, exist_ok=True)
                 self.token_path.write_text(json.dumps(copy_tok, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                try:
+                    os.chmod(self.token_path, 0o600)
+                except OSError:
+                    pass
             self.clear_pending_oauth()
             return dict(copy_tok)
 
@@ -256,6 +264,7 @@ class GDriveClient:
         self._token_lock = threading.RLock()
         self._folder_cache: dict[tuple[str, ...], str] = {}
         self._pending_oauth: dict[str, Any] | None = None
+        self._manual_oauth: dict[str, Any] | None = None
         self._pending_exchange_in_progress: bool = False
         self._last_login_error: str = ""
         self._active_login_cancel: threading.Event | None = None
@@ -1013,3 +1022,78 @@ class GDriveClient:
                 self.download_file(child["id"], dest_root / child["name"])
                 count += 1
         return count
+
+    def start_manual_login(self, *, redirect_uri: str = "http://127.0.0.1:49152/callback") -> dict[str, Any]:
+        """Generate a PKCE Google OAuth URL for headless server login (user pastes callback URL/code)."""
+        client_id, _ = self.auth_store.get_client()
+        verifier, challenge = build_pkce_pair()
+        state = secrets.token_urlsafe(24)
+        clean_redirect = str(redirect_uri or "http://127.0.0.1:49152/callback").strip()
+        params = {
+            "client_id": client_id,
+            "redirect_uri": clean_redirect,
+            "response_type": "code",
+            "scope": OAUTH_SCOPES,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": state,
+            "access_type": "offline",
+            "prompt": "consent",
+        }
+        auth_url = f"{OAUTH_AUTH_URL}?{urllib.parse.urlencode(params)}"
+        with self._token_lock:
+            self._manual_oauth = {
+                "state": state,
+                "verifier": verifier,
+                "redirect_uri": clean_redirect,
+                "created_at": time.time(),
+            }
+            self._last_login_error = ""
+        return {
+            "ok": True,
+            "auth_url": auth_url,
+            "redirect_uri": clean_redirect,
+            "expires_in": 600,
+        }
+
+    def complete_manual_login(self, callback_input: str) -> dict[str, Any]:
+        """Complete a headless PKCE login from a pasted callback URL or authorization code."""
+        with self._token_lock:
+            pending = dict(self._manual_oauth) if self._manual_oauth else None
+        if not pending:
+            raise RuntimeError("진행 중인 로그인 세션이 없습니다. 'Google 로그인 페이지 열기'를 다시 진행해 주세요.")
+        if (time.time() - float(pending.get("created_at") or 0.0)) > 600.0:
+            with self._token_lock:
+                self._manual_oauth = None
+            raise RuntimeError("로그인 대기 시간(10분)이 만료되었습니다. 로그인 링크를 다시 열어 시도해 주세요.")
+
+        raw = str(callback_input or "").strip()
+        if not raw:
+            raise ValueError("콜백 URL 또는 인증 코드를 붙여넣어 주세요.")
+        if "?" in raw or raw.startswith(("http://", "https://")):
+            parsed = urllib.parse.urlparse(raw)
+            qs = urllib.parse.parse_qs(parsed.query)
+            err = (qs.get("error") or [""])[0].strip()
+            if err:
+                with self._token_lock:
+                    self._manual_oauth = None
+                raise RuntimeError(f"Google 로그인이 취소 또는 거부되었습니다: {err}")
+            state_vals = qs.get("state") or []
+            if state_vals and state_vals[0].strip() != str(pending.get("state") or ""):
+                raise RuntimeError("OAuth 상태값(state)이 일치하지 않습니다. 로그인 링크를 다시 열어 시도해 주세요.")
+            code = (qs.get("code") or [""])[0].strip()
+        else:
+            code = raw
+
+        if not code:
+            raise ValueError("인증 코드(code)를 찾을 수 없습니다. 브라우저 주소창의 전체 URL을 붙여넣어 주세요.")
+
+        res = self._exchange_authorization_code(
+            code,
+            str(pending["verifier"]),
+            str(pending["redirect_uri"]),
+            public_pc_mode=False,
+        )
+        with self._token_lock:
+            self._manual_oauth = None
+        return res

@@ -265,6 +265,7 @@
       return true;
     }
     const modalIds = [
+      "serverGdriveLoginModal",
       "updatePromptModal",
       "qrDownloadModal",
       "googleLoginModal",
@@ -906,6 +907,10 @@
     $("startupSkipLoginBtn")?.addEventListener("click", dismissStartupLoginModal);
     $("closeGoogleLoginModalBtn")?.addEventListener("click", dismissStartupLoginModal);
     $("startupGoogleLoginBtn")?.addEventListener("click", async () => {
+      if (BW.platform === "web" || BW.state.appMode === "server") {
+        await BW.backup?.openServerGdriveLoginModal?.();
+        return;
+      }
       const btn = $("startupGoogleLoginBtn");
       const publicPc = BW.state.appMode === "android" ? false : Boolean($("startupPublicPcChk")?.checked);
       BW.backup?.setLoginError?.("");
@@ -1305,6 +1310,7 @@
     setMobileKeyboardOpen,
     handleAndroidBack,
     syncGdriveAuthOnResume,
+    loadRemoteBooks: () => _loadRemoteBooks(),
     reloadFromBackend: async () => {
       const boot = await BW.api.callApi("get_bootstrap");
       await applyBootstrapPayload(boot);

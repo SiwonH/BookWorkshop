@@ -1555,7 +1555,35 @@ class WorkshopAPI:
         except Exception as exc:
             return self._err(exc)
 
+    def start_server_gdrive_login(self) -> dict[str, Any]:
+        try:
+            res = self.gdrive_client.start_manual_login()
+            return self._ok(**res)
+        except Exception as exc:
+            if hasattr(self.gdrive_client, "_last_login_error"):
+                self.gdrive_client._last_login_error = str(exc)
+            return self._err(exc)
+
+    def complete_server_gdrive_login(self, callback_input: str) -> dict[str, Any]:
+        try:
+            res = self.gdrive_client.complete_manual_login(callback_input)
+            with self._lock:
+                if self.backup_manager is not None:
+                    self.backup_manager._last_auth_expired = False
+                st = self.get_backup_status()
+                st["login"] = res
+                return st
+        except Exception as exc:
+            if hasattr(self.gdrive_client, "_last_login_error"):
+                self.gdrive_client._last_login_error = str(exc)
+            return self._err(exc)
+
     def login_gdrive(self, public_pc_mode: bool = False) -> dict[str, Any]:
+        if self.app_mode == "server":
+            started = self.start_server_gdrive_login()
+            if not started.get("ok"):
+                return started
+            return self._ok(manual_flow=True, **started)
         try:
             res = self.gdrive_client.interactive_login(public_pc_mode=bool(public_pc_mode or self.app_mode == "guest"))
             with self._lock:

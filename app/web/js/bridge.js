@@ -241,6 +241,22 @@
       }
       return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
     },
+    async openExternalUrl(url) {
+      const target = String(url || "").trim();
+      if (!target) return { ok: false, error: "열 수 있는 URL이 없습니다." };
+      if (isDesktopShell() && typeof window.pywebview.api.open_external_url === "function") {
+        try {
+          return await window.pywebview.api.open_external_url(target);
+        } catch (_err) {
+          // Fall through to window.open below
+        }
+      }
+      if (typeof window.open === "function") {
+        window.open(target, "_blank", "noopener");
+        return { ok: true };
+      }
+      return { ok: false, error: "외부 브라우저를 열 수 없습니다. 링크를 복사해 직접 열어 주세요." };
+    },
   };
 
   function triggerBrowserDownload(url, filename = "") {

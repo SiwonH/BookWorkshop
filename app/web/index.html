@@ -367,6 +367,8 @@
             <div style="display:flex; flex-direction:column; gap:8px; margin-top:8px; padding:10px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2);">
               <div class="field-row" style="flex-wrap:wrap;">
                 <button class="btn-secondary desktop-only" id="importGdriveClientJsonBtn" type="button">📄 client_secret.json 불러오기</button>
+                <button class="btn-secondary hidden" id="importGdriveClientWebBtn" type="button">📄 client_secret.json 파일 선택</button>
+                <input class="hidden" id="gdriveClientFileInput" type="file" accept=".json,application/json">
                 <span style="font-size:12px; color:var(--muted);">또는 아래에 직접 입력해 저장하세요.</span>
               </div>
               <div class="field-row" style="flex-wrap:wrap;">
@@ -796,6 +798,33 @@
     <div class="modal-foot">
       <button class="btn-secondary" id="startupSkipLoginBtn" type="button">나중에 하기</button>
       <button class="btn-primary" id="startupGoogleLoginBtn" type="button">🔑 Google로 로그인</button>
+    </div>
+  </div>
+</div>
+
+<!-- 서버 모드용 Google Drive 수동 PKCE 로그인 모달 -->
+<div class="modal-backdrop hidden" id="serverGdriveLoginModal" role="dialog" aria-modal="true" style="z-index:112;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2>🔑 서버 Google Drive 로그인</h2>
+      <button class="modal-close" id="closeServerGdriveModalBtn" type="button">×</button>
+    </div>
+    <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
+      <div style="font-size:13px; line-height:1.6; color:var(--text);">
+        1. 아래 버튼으로 Google 로그인 페이지를 열어 권한을 허용하세요.<br>
+        2. 허용 후 브라우저가 <code>연결할 수 없음 (127.0.0.1:…)</code> 화면으로 이동합니다 — <strong>정상입니다!</strong><br>
+        3. 그 화면의 <strong>주소창 전체 URL</strong>을 복사해서 아래 칸에 붙여넣어 주세요.
+      </div>
+      <div class="field-row" style="gap:8px; flex-wrap:wrap;">
+        <button class="btn-primary" id="serverGdriveOpenBtn" type="button">🌐 Google 로그인 페이지 열기</button>
+        <button class="btn-secondary" id="serverGdriveCopyUrlBtn" type="button">📋 링크 복사</button>
+      </div>
+      <input class="field-input" id="serverGdriveCallbackInput" type="text" placeholder="http://127.0.0.1:49152/callback?state=...&amp;code=...">
+      <div id="serverGdriveErrorBox" class="hidden" style="padding:9px 11px; border-radius:8px; border:1px solid var(--danger); background:rgba(220,38,38,0.08); color:var(--danger); font-size:12.5px; line-height:1.5; white-space:pre-wrap; word-break:break-word;"></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-secondary" id="serverGdriveCancelBtn" type="button">취소</button>
+      <button class="btn-primary" id="serverGdriveCompleteBtn" type="button">✓ 로그인 완료</button>
     </div>
   </div>
 </div>

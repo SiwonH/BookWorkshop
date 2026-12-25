@@ -597,6 +597,84 @@ for (const rel of config.scripts) {
         self.assertIsNotNone(remote_bridge_match)
         self.assertNotIn("fun invoke(", remote_bridge_match.group(1))
 
+    def test_server_manual_gdrive_oauth_flow(self) -> None:
+        import urllib.parse
+
+        class _FakeResp:
+            def __init__(self, payload: bytes) -> None:
+                self._payload = payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self) -> bytes:
+                return self._payload
+
+        seen_urls: list[str] = []
+
+        def fake_urlopen(req, timeout=30):
+            url = req.full_url
+            seen_urls.append(url)
+            if "oauth2.googleapis.com/token" in url:
+                return _FakeResp(json.dumps({
+                    "access_token": "tok_access_123",
+                    "refresh_token": "tok_refresh_456",
+                    "expires_in": 3600,
+                }).encode("utf-8"))
+            if "googleapis.com/oauth2/v2/userinfo" in url:
+                return _FakeResp(json.dumps({"email": "writer@example.com"}).encode("utf-8"))
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            api = WorkshopAPI(global_dir=tmp_dir / "global", books_dir=tmp_dir / "books", app_mode="server")
+            try:
+                api.gdrive_auth.save_client("demo-id.apps.googleusercontent.com", "demo-secret")
+                api.gdrive_client._http_opener = fake_urlopen
+                api.gdrive_client._browser_opener = lambda _u: (_ for _ in ()).throw(AssertionError("browser must not open"))
+
+                started = api.start_server_gdrive_login()
+                self.assertTrue(started["ok"])
+                auth_url = started["auth_url"]
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(auth_url).query)
+                self.assertEqual(qs["code_challenge_method"], ["S256"])
+                self.assertTrue(qs["code_challenge"][0])
+                self.assertEqual(qs["redirect_uri"], ["http://127.0.0.1:49152/callback"])
+                state_val = qs["state"][0]
+
+                # login_gdrive in server mode must also return manual_flow=True without opening browser
+                delegated = api.login_gdrive()
+                self.assertTrue(delegated["ok"])
+                self.assertTrue(delegated["manual_flow"])
+                qs2 = urllib.parse.parse_qs(urllib.parse.urlparse(delegated["auth_url"]).query)
+                state_val = qs2["state"][0]
+
+                # Mismatched state is rejected without clearing valid session
+                bad_state = api.complete_server_gdrive_login("http://127.0.0.1:49152/callback?state=wrong&code=abc")
+                self.assertFalse(bad_state["ok"])
+                self.assertIn("state", bad_state["error"])
+
+                # Valid callback URL completes token exchange and persists token
+                done = api.complete_server_gdrive_login(
+                    f"http://127.0.0.1:49152/callback?state={urllib.parse.quote(state_val)}&code=good_code_789"
+                )
+                self.assertTrue(done["ok"], done)
+                self.assertTrue(done["status"]["signed_in"])
+                self.assertEqual(done["status"]["email"], "writer@example.com")
+                self.assertTrue((tmp_dir / "global" / "gdrive_token.json").is_file())
+                self.assertTrue(any("oauth2.googleapis.com/token" in u for u in seen_urls))
+
+                # access_denied error clears session cleanly
+                api.start_server_gdrive_login()
+                denied = api.complete_server_gdrive_login("http://127.0.0.1:49152/callback?error=access_denied")
+                self.assertFalse(denied["ok"])
+                self.assertIn("access_denied", denied["error"])
+            finally:
+                api.shutdown(run_close_backup=False)
+
 
 if __name__ == "__main__":
     unittest.main()

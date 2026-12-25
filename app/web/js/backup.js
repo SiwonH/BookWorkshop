@@ -11,6 +11,73 @@
   let cachedInstallers = null;
   let cachedInstallersRepo = null;
   let activeQrUrl = "";
+  let activeServerAuthUrl = "";
+
+  function isServerModeUi() {
+    return BW.platform === "web" || BW.state.appMode === "server";
+  }
+
+  function setServerLoginError(msg) {
+    const box = $("serverGdriveErrorBox");
+    const clean = String(msg || "").trim();
+    if (!box) return;
+    box.textContent = clean;
+    box.classList.toggle("hidden", !clean);
+  }
+
+  async function openServerGdriveLoginModal() {
+    setLoginError("");
+    setServerLoginError("");
+    const res = await BW.api.callApi("start_server_gdrive_login");
+    if (!res || !res.ok || !res.auth_url) {
+      const errMsg = res?.error || "Google 로그인 링크를 만들지 못했습니다.";
+      setLoginError(errMsg);
+      showToast(errMsg, "error");
+      return false;
+    }
+    activeServerAuthUrl = String(res.auth_url);
+    if ($("serverGdriveCallbackInput")) $("serverGdriveCallbackInput").value = "";
+    $("serverGdriveLoginModal")?.classList.remove("hidden");
+    return true;
+  }
+
+  async function submitServerGdriveCallback() {
+    const val = $("serverGdriveCallbackInput")?.value.trim() || "";
+    const btn = $("serverGdriveCompleteBtn");
+    if (!val) {
+      setServerLoginError("주소창 전체 URL 또는 인증 코드를 붙여넣어 주세요.");
+      return;
+    }
+    setServerLoginError("");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "확인 중…";
+    }
+    try {
+      const res = await BW.api.callApi("complete_server_gdrive_login", val);
+      if (!res || !res.ok) {
+        const errMsg = res?.error || "Google 로그인 완료 실패";
+        setServerLoginError(errMsg);
+        showToast(errMsg, "error");
+        return;
+      }
+      activeServerAuthUrl = "";
+      $("serverGdriveLoginModal")?.classList.add("hidden");
+      $("googleLoginModal")?.classList.add("hidden");
+      setLoginError("");
+      renderStatus(res);
+      showToast("Google Drive 계정이 서버에 연결되었습니다.", "success");
+      if (!BW.state.hasBook) {
+        $("bookModal")?.classList.remove("hidden");
+        await BW.app?.loadRemoteBooks?.();
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "✓ 로그인 완료";
+      }
+    }
+  }
 
   async function copyUrlToClipboard(url) {
     const val = String(url || "").trim();
@@ -285,6 +352,7 @@
     loginBtn?.classList.toggle("hidden", Boolean(st.signed_in) && !st.auth_expired);
     logoutBtn?.classList.toggle("hidden", !st.signed_in);
     reconnectBtn?.classList.toggle("hidden", !st.auth_expired);
+    $("importGdriveClientWebBtn")?.classList.toggle("hidden", !isServerModeUi());
     if ($("gdrivePublicPcChk") && st.signed_in) {
       $("gdrivePublicPcChk").checked = Boolean(st.public_pc_mode);
     }
@@ -412,6 +480,51 @@
       showToast("Google OAuth 클라이언트 JSON을 등록했습니다.", "success");
     });
 
+    $("importGdriveClientWebBtn")?.addEventListener("click", () => {
+      $("gdriveClientFileInput")?.click();
+    });
+
+    $("gdriveClientFileInput")?.addEventListener("change", async (e) => {
+      const file = e.target?.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const section = parsed?.installed || parsed?.web || parsed || {};
+        const cid = String(section.client_id || "").trim();
+        const csec = String(section.client_secret || "").trim();
+        if (!cid) throw new Error("client_id 값이 없습니다.");
+        const res = await BW.api.callApi("save_gdrive_oauth_client", cid, csec);
+        if (!res || !res.ok) throw new Error(res?.error || "저장 실패");
+        renderStatus(res);
+        showToast("Google OAuth 클라이언트 JSON을 서버에 등록했습니다.", "success");
+      } catch (err) {
+        showToast(`JSON 등록 실패: ${err && err.message ? err.message : err}`, "error");
+      } finally {
+        if (e.target) e.target.value = "";
+      }
+    });
+
+    $("closeServerGdriveModalBtn")?.addEventListener("click", () => $("serverGdriveLoginModal")?.classList.add("hidden"));
+    $("serverGdriveCancelBtn")?.addEventListener("click", () => $("serverGdriveLoginModal")?.classList.add("hidden"));
+    $("serverGdriveOpenBtn")?.addEventListener("click", async () => {
+      if (!activeServerAuthUrl) return;
+      const r = await BW.shell?.openExternalUrl?.(activeServerAuthUrl);
+      if (r && !r.ok) showToast(r.error || "링크를 복사해 브라우저에서 열어 주세요.", "info");
+    });
+    $("serverGdriveCopyUrlBtn")?.addEventListener("click", async () => {
+      if (!activeServerAuthUrl) return;
+      const ok = await copyUrlToClipboard(activeServerAuthUrl);
+      showToast(ok ? "로그인 링크를 복사했습니다." : "링크 복사에 실패했습니다.", ok ? "success" : "error");
+    });
+    $("serverGdriveCompleteBtn")?.addEventListener("click", submitServerGdriveCallback);
+    $("serverGdriveCallbackInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        submitServerGdriveCallback();
+      }
+    });
+
     $("saveGdriveClientBtn")?.addEventListener("click", async () => {
       const cid = $("gdriveClientIdInput")?.value.trim() || "";
       const csec = $("gdriveClientSecretInput")?.value.trim() || "";
@@ -422,6 +535,10 @@
     });
 
     $("gdriveLoginBtn")?.addEventListener("click", async () => {
+      if (isServerModeUi()) {
+        await openServerGdriveLoginModal();
+        return;
+      }
       const btn = $("gdriveLoginBtn");
       const publicPc = BW.state.appMode === "android" ? false : Boolean($("gdrivePublicPcChk")?.checked);
       setLoginError("");
@@ -509,6 +626,10 @@
     });
 
     $("reconnectGdriveBtn")?.addEventListener("click", async () => {
+      if (isServerModeUi()) {
+        await openServerGdriveLoginModal();
+        return;
+      }
       const res = await BW.api.callApi("reconnect_gdrive");
       if (!res.ok) return showToast(res.error, "error");
       renderStatus(res);
@@ -720,6 +841,7 @@
   BW.backup = {
     refresh,
     refreshServerConnectionUi,
+    openServerGdriveLoginModal,
     checkForUpdates,
     bindBackupEvents,
     setLoginError,
