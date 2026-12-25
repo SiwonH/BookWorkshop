@@ -197,6 +197,22 @@
           return { ok: true, kind: "desktop", client_mode: "server", server_url: "" };
         }
       }
+      if (isAndroidHost()) {
+        return {
+          ok: true,
+          kind: "android",
+          client_mode: "local",
+          server_url: BW.state.appState?.server_url || "",
+        };
+      }
+      if (!isWebServerHost()) {
+        return {
+          ok: true,
+          kind: "desktop",
+          client_mode: "local",
+          server_url: BW.state.appState?.server_url || "",
+        };
+      }
       return {
         ok: true,
         kind: "browser",
@@ -354,6 +370,13 @@
   if (BW.platform === "web" && typeof window.addEventListener === "function" && typeof navigator !== "undefined" && navigator.serviceWorker && typeof navigator.serviceWorker.register === "function") {
     window.addEventListener("load", () => {
       navigator.serviceWorker.register("sw.js").catch(() => {});
+    });
+  }
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("pywebviewready", () => {
+      try {
+        BW.backup?.refreshServerConnectionUi?.();
+      } catch (_err) {}
     });
   }
   BW._onAndroidResult = (reqId, jsonStr) => resolveAndroidRequest(reqId, jsonStr);

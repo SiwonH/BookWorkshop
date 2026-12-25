@@ -408,7 +408,9 @@ for (const rel of config.scripts) {
   await railBtns[1].dispatchEvent({ type: "click" }); // publish
   const publishShown = !byId.viewPublish.classList.contains("hidden") && byId.viewWrite.classList.contains("hidden");
   await railBtns[2].dispatchEvent({ type: "click" }); // backup
+  await new Promise((r) => setTimeout(r, 30));
   const backupShown = !byId.viewBackup.classList.contains("hidden");
+  const serverControlsShownOnDesktop = !byId.serverConnControlsWrap.classList.contains("hidden") && byId.serverConnBrowserNote.classList.contains("hidden");
   await railBtns[0].dispatchEvent({ type: "click" }); // write
   const writeShown = !byId.viewWrite.classList.contains("hidden");
 
@@ -462,7 +464,7 @@ for (const rel of config.scripts) {
     utilDollarType: util$Type,
     apiCalls,
     checks: {
-      publishShown, backupShown, writeShown, themePopOpen, bookModalOpen,
+      publishShown, backupShown, serverControlsShownOnDesktop, writeShown, themePopOpen, bookModalOpen,
       moreOpen, searchOpen, searchToggleClosed, focusOn, lockOn, lockOff, autoIndentOn,
       partDialogOpen, partDialogClosed, trashOpen, replayOpen,
       updateModalOpenedOnStartup, updateModalClosedOnLater, installCalledFromUpdateModal,
