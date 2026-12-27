@@ -590,6 +590,12 @@ for (const rel of config.scripts) {
             "DownloadManager",
             "CookieManager",
             "switchToLocalMode",
+            "switchToLocalModeWithGdrivePull",
+            "pending_gdrive_pull.flag",
+            "probeServerHealthSync",
+            "probeServerAsync",
+            "openRemoteUrl",
+            "buildRemoteConnectingHtml",
             "setServerConfig",
         ):
             self.assertIn(token, src, f"Missing Android server-mode hook: {token}")
@@ -674,6 +680,290 @@ for (const rel of config.scripts) {
                 self.assertIn("access_denied", denied["error"])
             finally:
                 api.shutdown(run_close_backup=False)
+
+    def test_desktop_startup_probe_connecting_html_and_gdrive_pull_flag(self) -> None:
+        from app.main import PENDING_GDRIVE_PULL_FLAG, _build_desktop_connecting_html, _probe_server_health
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            srv = BookWorkshopWebServer(
+                host="127.0.0.1",
+                port=0,
+                global_dir=tmp_dir / "srv_global",
+                books_dir=tmp_dir / "srv_books",
+            )
+            host, port = srv.start(background=True)
+            url = f"http://{host}:{port}"
+            try:
+                ok_probe = _probe_server_health(url, timeout=1.5)
+                self.assertTrue(ok_probe["ok"], ok_probe)
+                self.assertEqual(ok_probe["version"], srv.api.get_bootstrap()["app_version"])
+
+                conn_html = _build_desktop_connecting_html(url, "timeout")
+                self.assertIn("서버에 연결하는 중", conn_html)
+                self.assertIn("switch_to_local_mode(Boolean(pullGdrive))", conn_html)
+                self.assertIn("open_remote_url()", conn_html)
+                self.assertIn("set_server_url(val)", conn_html)
+                self.assertIn("Google Drive 최신본 받기", conn_html)
+
+                store = AppStateStore(tmp_dir / "cli_global")
+                store.update(client_mode="server", server_url=url)
+                shell = DesktopShellBridge(store, url)
+                self.assertTrue(shell.probe_server()["ok"])
+
+                sw = shell.switch_to_local_mode(True)
+                self.assertTrue(sw["ok"])
+                self.assertEqual(store.load()["client_mode"], "local")
+                flag_path = (tmp_dir / "cli_global") / PENDING_GDRIVE_PULL_FLAG
+                self.assertTrue(flag_path.is_file())
+
+                api = WorkshopAPI(global_dir=tmp_dir / "cli_global", books_dir=tmp_dir / "cli_books", app_mode="normal")
+                try:
+                    boot1 = api.get_bootstrap()
+                    self.assertTrue(boot1["auto_pull_gdrive"])
+                    self.assertFalse(flag_path.exists())
+                    boot2 = api.get_bootstrap()
+                    self.assertFalse(boot2["auto_pull_gdrive"])
+                finally:
+                    api.shutdown(run_close_backup=False)
+            finally:
+                srv.stop()
+
+        dead_probe = _probe_server_health("http://127.0.0.1:1", timeout=0.5)
+        self.assertFalse(dead_probe["ok"])
+
+    def test_js_mid_session_disconnect_alert_after_threshold_and_recovery(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
+        has_hidden = {}
+        for m in re.finditer(r'<[^>]*\bid=["\']([^"\']+)["\'][^>]*>', html):
+            cls_match = re.search(r'class=["\']([^"\']*)["\']', m.group(0))
+            has_hidden[m.group(1)] = bool(cls_match and "hidden" in cls_match.group(1).split())
+        scripts = re.findall(r'<script[^>]+src=["\']([^"\']+\.js)["\']', html)
+
+        node_script = r"""
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+class MockClassList {
+  constructor() { this.set = new Set(); }
+  add(...c) { c.forEach((x) => x && this.set.add(x)); }
+  remove(...c) { c.forEach((x) => this.set.delete(x)); }
+  contains(c) { return this.set.has(c); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this.set.has(c)) { this.set.delete(c); return false; }
+      this.set.add(c); return true;
+    }
+    if (force) this.set.add(c); else this.set.delete(c);
+    return Boolean(force);
+  }
+}
+
+class MockNode {
+  constructor(tag, id = "") {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id;
+    this.nodeType = tag === "#text" ? 3 : (tag === "#frag" ? 11 : 1);
+    this.className = "";
+    this.classList = new MockClassList();
+    this.dataset = {};
+    this.style = { props: {}, setProperty(k, v) { this.props[k] = v; }, removeProperty(k) { delete this.props[k]; } };
+    this.listeners = {};
+    this.childNodes = [];
+    this.parentNode = null;
+    this.nodeValue = "";
+    this._text = "";
+    this.innerHTML = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+  }
+  get textContent() {
+    if (this.nodeType === 3) return this.nodeValue;
+    if (this.childNodes.length) return this.childNodes.map((c) => c.textContent).join("");
+    return this._text;
+  }
+  set textContent(v) {
+    if (this.nodeType === 3) this.nodeValue = String(v ?? "");
+    else { this._text = String(v ?? ""); this.childNodes = []; }
+  }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  removeEventListener() {}
+  async dispatchEvent(e) {
+    const fns = this.listeners[e.type] || [];
+    for (const fn of fns) await fn({ preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this, ...e });
+  }
+  appendChild(n) {
+    if (!n) return n;
+    if (n.nodeType === 11) { for (const ch of n.childNodes) this.appendChild(ch); return n; }
+    n.parentNode = this;
+    this.childNodes.push(n);
+    return n;
+  }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.childNodes = []; this.append(...ns); }
+  remove() {}
+  focus() {}
+  select() {}
+  contains(n) { return n === this || this.childNodes.some((c) => c.contains && c.contains(n)); }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  getBoundingClientRect() { return { top: 0, bottom: 100, left: 0, right: 100, width: 100, height: 100 }; }
+}
+
+const byId = {};
+for (const id of config.htmlIds) {
+  const el = new MockNode("div", id);
+  if (config.hasHidden[id]) el.classList.add("hidden");
+  byId[id] = el;
+}
+const bodyNode = new MockNode("body");
+const documentElement = new MockNode("html");
+documentElement.setAttribute = () => {};
+documentElement.getAttribute = () => "light";
+const docListeners = {};
+const winListeners = {};
+const mockDocument = {
+  readyState: "loading",
+  visibilityState: "visible",
+  hidden: false,
+  documentElement,
+  body: bodyNode,
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => new MockNode(tag),
+  createTextNode: (t) => { const n = new MockNode("#text"); n.nodeValue = String(t ?? ""); return n; },
+  createDocumentFragment: () => new MockNode("#frag"),
+  createTreeWalker: () => ({ nextNode: () => null }),
+  createRange: () => ({ setStart() {}, setEnd() {}, cloneRange() { return this; }, getBoundingClientRect() { return { top: 0, bottom: 20, height: 20, width: 1 }; } }),
+  addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
+  querySelector: () => null,
+  querySelectorAll: () => [],
+};
+
+let online = true;
+function jsonResp(obj, status = 200) {
+  return { ok: status >= 200 && status < 300, status, json: async () => obj };
+}
+const mockBoot = {
+  ok: true,
+  app_version: "1.0.11",
+  app_mode: "server",
+  has_book: true,
+  book_dir: "/srv/books/demo",
+  last_scene_id: "sc_1",
+  gdrive_status: { oauth_configured: false, signed_in: false, available: false },
+  edit_lock: { enabled: true, has_holder: false, holder_id: "", holder_label: "", epoch: 0 },
+  book: {
+    title: "장기 단절 테스트",
+    author: "작가",
+    subtitle: "",
+    front_matter: {},
+    back_matter: {},
+    parts: [{ id: "pt_1", title: "1부", collapsed: false, with_spaces: 5, chapters: [{ id: "ch_1", title: "1장", collapsed: false, with_spaces: 5, scenes: [{ id: "sc_1", title: "1화", metrics: { with_spaces: 5, without_spaces: 4, lines: 1, paragraphs: 1 } }] }] }],
+    hold_scenes: [],
+    totals: { with_spaces: 5, without_spaces: 4 },
+  },
+  app_state: { theme: "light", palette: "pink", recent_books: [], tsa_enabled: true, github_repo: "", auto_check_updates: false, client_mode: "server", server_url: "https://book.example.com" },
+  editor_prefs: { source: "global", global: {}, book_override: {}, effective: { font_family: "serif", font_size: 18, line_height: 1.9, indent_mode: "fullwidth", indent_on_enter: true, export_first_line_indent: true } },
+  text_transforms: { source: "global", global: [], book_override: [], effective: [] },
+  notes_cuts: { free_memos: [], drawer: [] },
+};
+
+const errors = [];
+const sandbox = {
+  console: { log() {}, warn() {}, error: (...a) => errors.push(a.join(" ")) },
+  document: mockDocument,
+  location: { protocol: "https:", hostname: "book.example.com", origin: "https://book.example.com", replace() {} },
+  navigator: { onLine: true, userAgent: "Windows", serviceWorker: { register: async () => {} } },
+  fetch: async (_url, opts) => {
+    const req = JSON.parse(opts.body || "{}");
+    const method = req.method;
+    if (!online) throw new TypeError("Failed to fetch");
+    if (method === "get_bootstrap") return jsonResp(mockBoot);
+    if (method === "get_edit_lock_status") return jsonResp({ ok: true, enabled: true, has_holder: false, held_by_me: false, locked_by_other: false, epoch: 0 });
+    if (method === "export_offline_cache_bundle") return jsonResp({ ok: true, total_scenes: 1, updated_count: 0, all_scene_ids: ["sc_1"], scenes: [] });
+    if (method === "open_scene") return jsonResp({ ok: true, document: { scene_id: "sc_1", content: "초안", revision: 1, disk_revision: 1, dirty: false }, meta: { location: "tree", part_title: "1부", chapter_title: "1장", scene: { id: "sc_1", title: "1화" } }, indents: [0] });
+    return jsonResp({ ok: true });
+  },
+  Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  NodeFilter: { SHOW_TEXT: 4 },
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  requestAnimationFrame: (fn) => { fn(); return 0; },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  getSelection: () => null,
+  Event: class { constructor(t) { this.type = t; } },
+};
+sandbox.window = sandbox;
+sandbox.window.addEventListener = (t, fn) => { (winListeners[t] = winListeners[t] || []).push(fn); };
+sandbox.window.removeEventListener = () => {};
+
+const ctx = vm.createContext(sandbox);
+for (const rel of config.scripts) {
+  vm.runInContext(fs.readFileSync(path.join(config.webDir, rel), "utf8"), ctx, { filename: rel });
+}
+
+(async () => {
+  for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 120));
+
+  sandbox.BW.editor.setOfflineAlertThresholdMs(180);
+  online = false;
+  sandbox.navigator.onLine = false;
+  sandbox.BW.editor.markOfflineDetected();
+
+  // Immediately after disconnect: banner stays hidden (no noisy flash on brief drops)
+  const hiddenInitially = byId.offlineAlertBanner.classList.contains("hidden");
+
+  // After threshold elapses: alert banner appears
+  await new Promise((r) => setTimeout(r, 320));
+  const shownAfterThreshold = !byId.offlineAlertBanner.classList.contains("hidden") && byId.offlineAlertText.textContent.includes("연결되지 않았습니다");
+
+  // Dismiss button hides banner cleanly
+  await byId.offlineAlertDismissBtn.dispatchEvent({ type: "click" });
+  const hiddenAfterDismiss = byId.offlineAlertBanner.classList.contains("hidden");
+
+  // Network returns -> watch timer auto-probes and marks recovered
+  online = true;
+  sandbox.navigator.onLine = true;
+  await new Promise((r) => setTimeout(r, 260));
+  const stayedHiddenAfterRecovery = byId.offlineAlertBanner.classList.contains("hidden");
+  sandbox.BW.editor.stopOfflineWatch();
+
+  process.stdout.write(JSON.stringify({
+    errors,
+    hiddenInitially,
+    shownAfterThreshold,
+    hiddenAfterDismiss,
+    stayedHiddenAfterRecovery,
+  }));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err));
+  process.exit(1);
+});
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "cfg.json"
+            js_runner = Path(tmp) / "offline_alert_smoke.js"
+            cfg_path.write_text(
+                json.dumps({"webDir": str(WEB_DIR), "htmlIds": html_ids, "hasHidden": has_hidden, "scripts": scripts}),
+                encoding="utf-8",
+            )
+            js_runner.write_text(node_script, encoding="utf-8")
+            proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"Offline alert smoke failed:\n{proc.stderr}\n{proc.stdout}")
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["errors"], [], f"Console errors: {data['errors']}")
+            self.assertTrue(data["hiddenInitially"])
+            self.assertTrue(data["shownAfterThreshold"])
+            self.assertTrue(data["hiddenAfterDismiss"])
+            self.assertTrue(data["stayedHiddenAfterRecovery"])
 
 
 if __name__ == "__main__":

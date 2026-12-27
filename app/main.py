@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import html as _html
 import inspect
 import json
 import os
@@ -334,6 +335,16 @@ class WorkshopAPI:
                     "server_url": str(state.get("server_url") or ""),
                 },
             }
+            auto_pull = False
+            if self.app_mode != "server":
+                flag_path = self.app_state.global_dir / PENDING_GDRIVE_PULL_FLAG
+                if flag_path.is_file():
+                    auto_pull = True
+                    try:
+                        flag_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            payload["auto_pull_gdrive"] = auto_pull
             if self.app_mode == "server":
                 with self._edit_lock_guard:
                     payload["edit_lock"] = self._snapshot_edit_lock_locked("")
@@ -2231,6 +2242,164 @@ class JsApiProxy:
             setattr(self, name, getattr(api, name))
 
 
+PENDING_GDRIVE_PULL_FLAG = "pending_gdrive_pull.flag"
+
+
+def _probe_server_health(server_url: str, timeout: float = 1.5) -> dict[str, Any]:
+    """Quick GET /api/health probe used on startup and connecting-screen retries."""
+    clean = str(server_url or "").strip().rstrip("/")
+    if not clean.startswith(("http://", "https://")):
+        return {"ok": False, "error": "올바른 서버 주소가 아닙니다."}
+    req = urllib.request.Request(
+        f"{clean}/api/health",
+        headers={"Accept-Encoding": "gzip", "Accept": "application/json"},
+        method="GET",
+    )
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            raw = resp.read()
+            encoding = str(resp.headers.get("Content-Encoding") or "").lower()
+        latency_ms = int(round((time.monotonic() - t0) * 1000))
+        if "gzip" in encoding:
+            raw = gzip.decompress(raw)
+        parsed = json.loads(raw.decode("utf-8"))
+        if isinstance(parsed, dict) and parsed.get("ok") and parsed.get("mode") == "server":
+            return {
+                "ok": True,
+                "version": str(parsed.get("version") or ""),
+                "auth_required": bool(parsed.get("auth_required")),
+                "latency_ms": latency_ms,
+            }
+        return {"ok": False, "error": "BookWorkshop 서버 응답이 올바르지 않습니다."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _build_desktop_connecting_html(server_url: str, initial_error: str = "") -> str:
+    """Return Korean connecting/recovery page shown when desktop server probe exceeds 1.5s."""
+    safe_url = _html.escape(str(server_url or ""), quote=True)
+    safe_err = _html.escape(str(initial_error or "서버 응답을 기다리는 중…"), quote=True)
+    return f"""<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BookWorkshop — 서버 연결 중</title>
+  <style>
+    * {{ box-sizing: border-box; }}
+    body {{
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      padding: 24px; background: #FAF6F7; color: #2c2225;
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", sans-serif;
+    }}
+    .card {{
+      width: 100%; max-width: 440px; background: #fff; border: 1px solid #e7d8dd;
+      border-radius: 20px; padding: 28px 26px; box-shadow: 0 12px 32px rgba(44,34,37,.08);
+    }}
+    .head {{ display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }}
+    .spinner {{
+      width: 24px; height: 24px; border-radius: 50%;
+      border: 3px solid #f0dce2; border-top-color: #e06c88;
+      animation: spin 0.9s linear infinite; flex-shrink: 0;
+    }}
+    @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
+    h1 {{ margin: 0; font-size: 19px; }}
+    .url {{ font-size: 12.5px; color: #6c5960; word-break: break-all; margin: 4px 0 8px; }}
+    .status {{
+      padding: 10px 12px; border-radius: 10px; background: #faf3f5; border: 1px solid #eddce1;
+      font-size: 13px; color: #5b484f; line-height: 1.5; margin-bottom: 16px;
+    }}
+    button {{
+      width: 100%; padding: 11px 14px; border-radius: 10px; font-size: 14px; font-weight: 700;
+      cursor: pointer; margin-top: 8px; border: none;
+    }}
+    .pri {{ background: #e06c88; color: #fff; }}
+    .sec {{ background: #f4ecee; color: #2c2225; border: 1px solid #dfd0d5; }}
+    .addr-row {{ display: flex; gap: 8px; margin-top: 14px; }}
+    input {{
+      flex: 1; padding: 10px 12px; border: 1px solid #d9c5cb; border-radius: 10px; font-size: 13.5px;
+    }}
+    .addr-btn {{ width: auto; margin-top: 0; padding: 10px 14px; white-space: nowrap; }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="head">
+      <div class="spinner" aria-hidden="true"></div>
+      <h1>서버에 연결하는 중…</h1>
+    </div>
+    <div class="url">{safe_url}</div>
+    <div class="status" id="statusText">자동으로 3초마다 재시도합니다.<br>{safe_err}</div>
+    <button class="pri" type="button" onclick="switchLocal(true)">☁️ 로컬 전환 + Google Drive 최신본 받기</button>
+    <button class="sec" type="button" onclick="switchLocal(false)">💻 로컬 모드로 전환</button>
+    <button class="sec" type="button" onclick="openCache()">📡 오프라인 캐시로 열기</button>
+    <div class="addr-row">
+      <input id="srvUrl" type="url" value="{safe_url}" placeholder="https://book.example.com">
+      <button class="sec addr-btn" type="button" onclick="changeUrl()">🌐 변경</button>
+    </div>
+  </div>
+  <script>
+    (function () {{
+      var attempts = 0;
+      var stopped = false;
+      var statusEl = document.getElementById("statusText");
+      function setStatus(msg) {{
+        if (statusEl) statusEl.textContent = msg;
+      }}
+      function api() {{
+        return window.pywebview && window.pywebview.api;
+      }}
+      async function probeOnce() {{
+        if (stopped) return;
+        var a = api();
+        if (!a || typeof a.probe_server !== "function") return;
+        attempts += 1;
+        setStatus("서버 연결 재시도 중 (" + attempts + "회)…");
+        try {{
+          var res = await a.probe_server();
+          if (res && res.ok) {{
+            stopped = true;
+            setStatus("서버에 연결되었습니다! 작업실을 여는 중…");
+            await a.open_remote_url();
+            return;
+          }}
+          setStatus("자동으로 3초마다 재시도합니다 (" + attempts + "회 실패). " + ((res && res.error) || ""));
+        }} catch (_err) {{
+          setStatus("자동으로 3초마다 재시도합니다 (" + attempts + "회 실패).");
+        }}
+      }}
+      window.switchLocal = async function (pullGdrive) {{
+        stopped = true;
+        var a = api();
+        if (a && a.switch_to_local_mode) {{
+          var r = await a.switch_to_local_mode(Boolean(pullGdrive));
+          if (r && r.message) setStatus(r.message);
+        }}
+      }};
+      window.openCache = async function () {{
+        stopped = true;
+        var a = api();
+        if (a && a.open_remote_url) await a.open_remote_url();
+      }};
+      window.changeUrl = async function () {{
+        var val = (document.getElementById("srvUrl").value || "").trim();
+        var a = api();
+        if (a && a.set_server_url) {{
+          var r = await a.set_server_url(val);
+          if (r && !r.ok) setStatus("주소 오류: " + (r.error || ""));
+          else if (r && r.message) setStatus(r.message);
+        }}
+      }};
+      setTimeout(probeOnce, 1200);
+      setInterval(probeOnce, 3000);
+    }})();
+  </script>
+</body>
+</html>
+"""
+
+
 class DesktopShellBridge:
     """Minimal native bridge exposed when Desktop EXE runs in remote server shell mode."""
 
@@ -2250,6 +2419,18 @@ class DesktopShellBridge:
             "server_url": self._server_url,
         }
 
+    def probe_server(self) -> dict[str, Any]:
+        return _probe_server_health(self._server_url, timeout=2.0)
+
+    def open_remote_url(self) -> dict[str, Any]:
+        if self._window is not None and hasattr(self._window, "load_url"):
+            try:
+                self._window.load_url(self._server_url)
+                return {"ok": True}
+            except Exception as exc:
+                return {"ok": False, "error": str(exc)}
+        return {"ok": False, "error": "창이 준비되지 않았습니다."}
+
     def _relaunch_or_notice(self) -> dict[str, Any]:
         if not getattr(sys, "frozen", False):
             return {"ok": True, "dev_mode": True, "message": "설정이 저장되었습니다. 앱을 다시 실행하면 적용됩니다."}
@@ -2258,7 +2439,13 @@ class DesktopShellBridge:
             threading.Timer(0.15, self._window.destroy).start()
         return {"ok": True, "restarting": True}
 
-    def switch_to_local_mode(self) -> dict[str, Any]:
+    def switch_to_local_mode(self, pull_gdrive: bool = False) -> dict[str, Any]:
+        if pull_gdrive:
+            try:
+                self._app_state.global_dir.mkdir(parents=True, exist_ok=True)
+                (self._app_state.global_dir / PENDING_GDRIVE_PULL_FLAG).write_text("1\n", encoding="utf-8")
+            except OSError:
+                pass
         self._app_state.update(client_mode="local")
         return self._relaunch_or_notice()
 
@@ -2327,15 +2514,20 @@ def run_app(
         if cfg.get("client_mode") == "server" and remote_url.startswith(("http://", "https://")):
             try:
                 shell_bridge = DesktopShellBridge(app_state_store, remote_url)
+                probe = _probe_server_health(remote_url, timeout=1.5)
+                if probe.get("ok"):
+                    window_kwargs: dict[str, Any] = {"url": remote_url}
+                else:
+                    window_kwargs = {"html": _build_desktop_connecting_html(remote_url, probe.get("error", ""))}
                 window = webview.create_window(
                     title=f"BookWorkshop (서버) — {remote_url}",
-                    url=remote_url,
                     js_api=shell_bridge,
                     width=1400,
                     height=900,
                     min_size=(820, 600),
                     text_select=True,
                     zoomable=True,
+                    **window_kwargs,
                 )
                 shell_bridge.attach_window(window)
                 storage_dir = global_dir / "webview_remote"

@@ -123,6 +123,20 @@
           <button class="btn-primary edit-lock-action-btn" id="editLockActionBtn" type="button">🔓 잠금 풀고 집필 시작</button>
         </div>
 
+        <!-- 작업 중 장기 연결 끊김 경고 배너 -->
+        <div class="offline-alert-banner hidden" id="offlineAlertBanner" role="alert">
+          <div class="offline-alert-info">
+            <span>⚠️</span>
+            <span id="offlineAlertText">서버와 1분 이상 연결되지 않았습니다. 백그라운드에서 계속 재시도 중입니다.</span>
+          </div>
+          <div class="offline-alert-actions">
+            <button class="mini-btn accent" id="offlineAlertRetryBtn" type="button">🔄 지금 재연결</button>
+            <button class="mini-btn" id="offlineAlertExportBtn" type="button">💾 .md 임시 저장</button>
+            <button class="mini-btn hidden" id="offlineAlertLocalBtn" type="button">💻 로컬 전환</button>
+            <button class="mini-btn" id="offlineAlertDismissBtn" type="button" aria-label="알림 닫기">✕</button>
+          </div>
+        </div>
+
         <!-- 에디터 본문 영역 -->
         <div class="editor-scroll" id="editorScroll">
           <div class="paper-sheet" id="singleSceneSheet">

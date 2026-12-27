@@ -36,10 +36,104 @@
     lockHeartbeatTimer: null,
     lockPollTimer: null,
     lockInfo: null,
+    offlineAlertThresholdMs: 60000,
+    offlineSinceMs: 0,
+    offlineAlertShown: false,
+    offlineAlertDismissed: false,
+    offlineWatchTimer: null,
+    offlineWatchBusy: false,
   };
 
   function isWebMode() {
     return BW.platform === "web" || BW.state.appMode === "server";
+  }
+
+  function formatOfflineElapsed(ms) {
+    const totalSec = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+    if (totalSec < 60) return `${totalSec}초`;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return secs > 0 ? `${mins}분 ${secs}초` : `${mins}분`;
+  }
+
+  function stopOfflineWatch() {
+    if (editorState.offlineWatchTimer !== null) {
+      clearInterval(editorState.offlineWatchTimer);
+      editorState.offlineWatchTimer = null;
+    }
+    editorState.offlineWatchBusy = false;
+  }
+
+  function renderOfflineAlertBanner() {
+    const banner = $("offlineAlertBanner");
+    if (!banner) return;
+    const shouldShow = isWebMode() && editorState.offlineAlertShown && !editorState.offlineAlertDismissed;
+    banner.classList.toggle("hidden", !shouldShow);
+    if (!shouldShow) return;
+    const elapsed = formatOfflineElapsed(Date.now() - (editorState.offlineSinceMs || Date.now()));
+    const pending = editorState.queue.length;
+    const textEl = $("offlineAlertText");
+    if (textEl) {
+      const pendingTxt = pending > 0 ? ` · 미전송 ${pending}건 기기 보관 중` : "";
+      textEl.textContent = `서버와 ${elapsed}째 연결되지 않았습니다${pendingTxt}. 백그라운드에서 계속 재시도 중입니다.`;
+    }
+    const localBtn = $("offlineAlertLocalBtn");
+    const hasNativeShell = Boolean(BW.shell?.isDesktopShell?.() || BW.shell?.isAndroidShell?.());
+    localBtn?.classList.toggle("hidden", !hasNativeShell);
+  }
+
+  function markOnlineRecovered() {
+    if (!editorState.offlineSinceMs && editorState.offlineWatchTimer === null) return;
+    const wasAlerted = Boolean(editorState.offlineAlertShown);
+    editorState.offlineSinceMs = 0;
+    editorState.offlineAlertShown = false;
+    editorState.offlineAlertDismissed = false;
+    stopOfflineWatch();
+    renderOfflineAlertBanner();
+    if (wasAlerted) {
+      showToast("✓ 서버 연결이 복구되었습니다.", "success");
+    }
+  }
+
+  function markOfflineDetected() {
+    if (!isWebMode()) return;
+    if (!editorState.offlineSinceMs) {
+      editorState.offlineSinceMs = Date.now();
+      editorState.offlineAlertShown = false;
+      editorState.offlineAlertDismissed = false;
+    }
+    if (editorState.offlineWatchTimer !== null) {
+      renderOfflineAlertBanner();
+      return;
+    }
+    const tickMs = Math.max(40, Math.min(5000, Math.floor(editorState.offlineAlertThresholdMs / 2)));
+    editorState.offlineWatchTimer = setInterval(async () => {
+      if (!isWebMode() || !editorState.offlineSinceMs) {
+        stopOfflineWatch();
+        return;
+      }
+      if (!editorState.queue.length && !editorState.processing && !editorState.offlineWatchBusy) {
+        editorState.offlineWatchBusy = true;
+        try {
+          const cid = BW.device?.getId?.() || "";
+          const probe = await BW.api.callApi("get_edit_lock_status", cid);
+          if (probe && probe.ok) {
+            markOnlineRecovered();
+            return;
+          }
+        } finally {
+          editorState.offlineWatchBusy = false;
+        }
+      }
+      const elapsed = Date.now() - editorState.offlineSinceMs;
+      if (elapsed >= editorState.offlineAlertThresholdMs) {
+        if (!editorState.offlineAlertShown) {
+          editorState.offlineAlertShown = true;
+          showToast("서버와 오래 연결되지 않고 있습니다. 백그라운드에서 계속 재시도 중입니다.", "error");
+        }
+        renderOfflineAlertBanner();
+      }
+    }, tickMs);
   }
 
   function ensureWebDefaultLock() {
@@ -151,8 +245,10 @@
       const res = await BW.api.callApi("get_edit_lock_status", cid);
       if (res && res.ok) {
         info = res;
+        markOnlineRecovered();
       } else if (res && res.network_error) {
         info = { offline: true, locked_by_other: false };
+        markOfflineDetected();
       }
     }
     if (info) {
@@ -181,10 +277,12 @@
         if (res && res.network_error) {
           editorState.offlineUnlocked = true;
           stopEditLockHeartbeat();
+          markOfflineDetected();
           setSaveStatus("offline", "오프라인 집필 중 · 연결 시 자동 동기화");
         }
         return;
       }
+      markOnlineRecovered();
       if (res.handover_requested) {
         editorState.manuscriptLocked = true;
         editorState.lockEpoch = 0;
@@ -792,6 +890,7 @@
           const isNetErr = isWebMode() && (res.network_error || (typeof navigator !== "undefined" && navigator.onLine === false));
           if (isNetErr) {
             await persistCurrentOutbox();
+            markOfflineDetected();
             setSaveStatus("offline", `오프라인 보관 ${editorState.queue.length}건 · 연결 시 자동 전송`);
             updateOfflineUiState(editorState.queue.length);
             const waitMs = editorState.offlineRetryMs;
@@ -803,6 +902,7 @@
           editorState.retryTimer = setTimeout(processQueue, 1200);
           return;
         }
+        markOnlineRecovered();
         editorState.offlineRetryMs = 2500;
         if (res.conflict) {
           if (isWebMode()) {
@@ -2071,6 +2171,32 @@
       }
     });
     $("offlineEmergencyExportBtn")?.addEventListener("click", () => downloadEmergencyDraft());
+    $("offlineAlertExportBtn")?.addEventListener("click", () => downloadEmergencyDraft());
+    $("offlineAlertDismissBtn")?.addEventListener("click", () => {
+      editorState.offlineAlertDismissed = true;
+      renderOfflineAlertBanner();
+    });
+    $("offlineAlertRetryBtn")?.addEventListener("click", async () => {
+      if (editorState.queue.length) await processQueue();
+      await refreshEditLockStatus();
+    });
+    $("offlineAlertLocalBtn")?.addEventListener("click", async () => {
+      const pendingWarn = editorState.queue.length > 0
+        ? `\n\n주의: 미전송 편집본 ${editorState.queue.length}건이 있습니다. 먼저 [💾 .md 임시 저장]으로 백업해 두세요.`
+        : "";
+      const ok = await BW.ui.confirmDialog({
+        title: "로컬 모드로 전환",
+        message: `로컬 모드로 전환하고 Google Drive 최신본 받기를 준비할까요?${pendingWarn}`,
+        confirmText: "로컬 전환 + Drive 확인",
+        cancelText: "계속 재시도",
+      });
+      if (!ok) return;
+      const sr = await BW.shell?.switchToLocalMode?.(true);
+      if (sr && !sr.ok) showToast(sr.error || "로컬 모드 전환 실패", "error");
+    });
+    window.addEventListener("offline", () => {
+      markOfflineDetected();
+    });
     $("conflictDownloadMdBtn")?.addEventListener("click", () => {
       const c = editorState.pendingConflict;
       downloadEmergencyDraft(c ? c.localContent : editorPlainText());
@@ -2222,5 +2348,11 @@
     prefetchAllScenesForOffline,
     lockAndReleaseEditLock,
     requestUnlockWithHandover,
+    setOfflineAlertThresholdMs: (ms) => {
+      editorState.offlineAlertThresholdMs = Math.max(50, Number(ms) || 60000);
+    },
+    markOfflineDetected,
+    markOnlineRecovered,
+    stopOfflineWatch,
   };
 })();

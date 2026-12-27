@@ -44,6 +44,8 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -128,6 +130,41 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun probeServerHealthSync(serverUrl: String, timeoutMs: Int): Pair<Boolean, String> {
+        val base = serverUrl.trim().trimEnd('/')
+        if (!base.startsWith("http://") && !base.startsWith("https://")) {
+            return Pair(false, "올바른 서버 주소가 아닙니다.")
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("$base/api/health").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            if (code != 200) {
+                Pair(false, "HTTP $code")
+            } else {
+                val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                if (body.contains("\"mode\"") && body.contains("\"server\"")) {
+                    Pair(true, "")
+                } else {
+                    Pair(false, "BookWorkshop 서버 응답이 올바르지 않습니다.")
+                }
+            }
+        } catch (exc: Exception) {
+            Pair(false, exc.message ?: exc.toString())
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     inner class AndroidShellBridge {
         @JavascriptInterface
         fun getShellInfo(): String {
@@ -158,6 +195,46 @@ class MainActivity : AppCompatActivity() {
             clientPrefs().edit().putString(KEY_CLIENT_MODE, "local").apply()
             restartActivityCleanly()
             return true
+        }
+
+        @JavascriptInterface
+        fun switchToLocalModeWithGdrivePull(): Boolean {
+            try {
+                val globalDir = File(filesDir, "global")
+                globalDir.mkdirs()
+                File(globalDir, "pending_gdrive_pull.flag").writeText("1\n", StandardCharsets.UTF_8)
+            } catch (_: Exception) {
+            }
+            clientPrefs().edit().putString(KEY_CLIENT_MODE, "local").apply()
+            restartActivityCleanly()
+            return true
+        }
+
+        @JavascriptInterface
+        fun openRemoteUrl(): Boolean {
+            val url = activeRemoteServerUrl
+            if (url.isBlank()) return false
+            mainHandler.post { webView?.loadUrl(url) }
+            return true
+        }
+
+        @JavascriptInterface
+        fun probeServerAsync() {
+            val url = activeRemoteServerUrl
+            workerExecutor.execute {
+                val (ok, err) = probeServerHealthSync(url, 2000)
+                val safeErr = err
+                    .replace("\\", "\\\\")
+                    .replace("'", "\\'")
+                    .replace("\n", " ")
+                    .replace("\r", " ")
+                mainHandler.post {
+                    webView?.evaluateJavascript(
+                        "window.__bwProbeResult && window.__bwProbeResult($ok, '$safeErr');",
+                        null,
+                    )
+                }
+            }
         }
 
         @JavascriptInterface
@@ -348,7 +425,13 @@ class MainActivity : AppCompatActivity() {
         val savedServerUrl = getSavedServerUrl()
         if (savedMode == "server" && (savedServerUrl.startsWith("http://") || savedServerUrl.startsWith("https://"))) {
             activeRemoteServerUrl = savedServerUrl
-            setupAndShowRemoteServerWebView(savedServerUrl)
+            statusTextView.text = "서버에 연결하는 중…"
+            workerExecutor.execute {
+                val (ok, err) = probeServerHealthSync(savedServerUrl, 1500)
+                mainHandler.post {
+                    setupAndShowRemoteServerWebView(savedServerUrl, startWithConnecting = !ok, initialError = err)
+                }
+            }
         } else {
             bootPythonBackend()
         }
@@ -617,35 +700,75 @@ class MainActivity : AppCompatActivity() {
         wv.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
     }
 
-    private fun buildRemoteRecoveryHtml(serverUrl: String, detail: String): String {
+    private fun buildRemoteConnectingHtml(serverUrl: String, detail: String): String {
         val safeUrl = TextUtils.htmlEncode(serverUrl)
-        val safeDetail = TextUtils.htmlEncode(detail)
+        val safeDetail = TextUtils.htmlEncode(if (detail.isNotBlank()) detail else "서버 응답을 기다리는 중…")
         return """<!doctype html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>서버 연결 오류</title>
+<title>서버 연결 중</title>
 <style>
+  * { box-sizing:border-box; }
   body { margin:0; padding:24px; min-height:100vh; display:flex; align-items:center; justify-content:center;
-         background:#FAF6F7; color:#2c2225; font-family:-apple-system,BlinkMacSystemFont,"Noto Sans KR",sans-serif; box-sizing:border-box; }
-  .card { width:100%; max-width:380px; background:#fff; border:1px solid #e7d8dd; border-radius:18px; padding:24px;
+         background:#FAF6F7; color:#2c2225; font-family:-apple-system,BlinkMacSystemFont,"Noto Sans KR",sans-serif; }
+  .card { width:100%; max-width:390px; background:#fff; border:1px solid #e7d8dd; border-radius:20px; padding:24px;
           box-shadow:0 10px 28px rgba(44,34,37,.08); }
-  h1 { margin:0 0 8px; font-size:18px; }
-  p { margin:0 0 12px; font-size:13.5px; color:#6c5960; line-height:1.5; word-break:break-all; }
-  input { width:100%; box-sizing:border-box; padding:11px 12px; border:1px solid #d9c5cb; border-radius:10px; font-size:14px; margin-bottom:10px; }
+  .head { display:flex; align-items:center; gap:12px; margin-bottom:10px; }
+  .spinner { width:22px; height:22px; border-radius:50%; border:3px solid #f0dce2; border-top-color:#e06c88;
+             animation:spin 0.9s linear infinite; flex-shrink:0; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  h1 { margin:0; font-size:18px; }
+  .url { margin:4px 0 8px; font-size:12.5px; color:#6c5960; word-break:break-all; }
+  .status { padding:10px 12px; border-radius:10px; background:#faf3f5; border:1px solid #eddce1;
+            font-size:13px; color:#5b484f; line-height:1.5; margin-bottom:14px; }
   button { width:100%; padding:12px; border-radius:10px; font-size:14px; font-weight:700; cursor:pointer; margin-top:8px; border:none; }
   .pri { background:#e06c88; color:#fff; }
   .sec { background:#f4ecee; color:#2c2225; border:1px solid #dfd0d5; }
+  .addr { display:flex; gap:8px; margin-top:14px; }
+  input { flex:1; padding:10px 12px; border:1px solid #d9c5cb; border-radius:10px; font-size:14px; }
+  .addr-btn { width:auto; margin-top:0; padding:10px 14px; white-space:nowrap; }
 </style></head><body>
 <div class="card">
-  <h1>서버에 연결할 수 없습니다</h1>
-  <p>주소: $safeUrl<br>오류: $safeDetail</p>
-  <input id="srvUrl" type="url" value="$safeUrl" placeholder="https://book.example.com">
-  <button class="pri" onclick="BookWorkshopAndroidShell.setServerConfig('server', document.getElementById('srvUrl').value)">다시 연결 / 주소 변경</button>
-  <button class="sec" onclick="BookWorkshopAndroidShell.switchToLocalMode()">로컬 모드로 돌아가기</button>
-</div></body></html>"""
+  <div class="head"><div class="spinner"></div><h1>서버에 연결하는 중…</h1></div>
+  <div class="url">$safeUrl</div>
+  <div class="status" id="statusText">자동으로 3초마다 재시도합니다.<br>$safeDetail</div>
+  <button class="pri" onclick="BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull()">☁️ 로컬 전환 + Google Drive 최신본 받기</button>
+  <button class="sec" onclick="BookWorkshopAndroidShell.switchToLocalMode()">💻 로컬 모드로 전환</button>
+  <button class="sec" onclick="BookWorkshopAndroidShell.openRemoteUrl()">📡 오프라인 캐시로 열기</button>
+  <div class="addr">
+    <input id="srvUrl" type="url" value="$safeUrl" placeholder="https://book.example.com">
+    <button class="sec addr-btn" onclick="BookWorkshopAndroidShell.setServerConfig('server', document.getElementById('srvUrl').value)">🌐 변경</button>
+  </div>
+</div>
+<script>
+  (function () {
+    var attempts = 0;
+    var statusEl = document.getElementById("statusText");
+    window.__bwProbeResult = function (ok, err) {
+      if (ok) {
+        if (statusEl) statusEl.textContent = "서버에 연결되었습니다! 작업실을 여는 중…";
+        BookWorkshopAndroidShell.openRemoteUrl();
+        return;
+      }
+      if (statusEl) statusEl.textContent = "자동으로 3초마다 재시도합니다 (" + attempts + "회 실패). " + (err || "");
+    };
+    function tick() {
+      attempts += 1;
+      if (statusEl) statusEl.textContent = "서버 연결 재시도 중 (" + attempts + "회)…";
+      BookWorkshopAndroidShell.probeServerAsync();
+    }
+    setTimeout(tick, 1200);
+    setInterval(tick, 3000);
+  })();
+</script>
+</body></html>"""
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupAndShowRemoteServerWebView(serverUrl: String) {
+    private fun setupAndShowRemoteServerWebView(
+        serverUrl: String,
+        startWithConnecting: Boolean = false,
+        initialError: String = "",
+    ) {
         if (isFinishing || isDestroyed) return
         val serverHost = try {
             Uri.parse(serverUrl).host?.lowercase() ?: ""
@@ -718,7 +841,7 @@ class MainActivity : AppCompatActivity() {
                         val desc = error.description?.toString() ?: "네트워크 오류"
                         view.loadDataWithBaseURL(
                             null,
-                            buildRemoteRecoveryHtml(serverUrl, desc),
+                            buildRemoteConnectingHtml(serverUrl, desc),
                             "text/html",
                             "UTF-8",
                             null,
@@ -738,7 +861,17 @@ class MainActivity : AppCompatActivity() {
             ),
         )
         loadingView.visibility = View.GONE
-        wv.loadUrl(serverUrl)
+        if (startWithConnecting) {
+            wv.loadDataWithBaseURL(
+                null,
+                buildRemoteConnectingHtml(serverUrl, initialError),
+                "text/html",
+                "UTF-8",
+                null,
+            )
+        } else {
+            wv.loadUrl(serverUrl)
+        }
     }
 
     private fun openExternalUrl(url: String) {

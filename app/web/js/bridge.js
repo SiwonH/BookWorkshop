@@ -232,12 +232,16 @@
       }
       return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
     },
-    async switchToLocalMode() {
+    async switchToLocalMode(pullGdrive = false) {
+      const wantPull = Boolean(pullGdrive);
       if (isAndroidShell()) {
+        if (wantPull && typeof window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull === "function") {
+          return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull()) };
+        }
         return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalMode()) };
       }
       if (isDesktopShell()) {
-        return await window.pywebview.api.switch_to_local_mode();
+        return await window.pywebview.api.switch_to_local_mode(wantPull);
       }
       return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
     },

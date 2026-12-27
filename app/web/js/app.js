@@ -1214,6 +1214,18 @@
         }
         $("bookModal")?.classList.add("hidden");
         $("googleLoginModal")?.classList.remove("hidden");
+        if (boot.auto_pull_gdrive) {
+          showToast("로컬 모드로 전환했습니다. Google 로그인 후 백업을 받아 이어 쓸 수 있습니다.", "info");
+        }
+      } else if (boot.auto_pull_gdrive && signedIn) {
+        if (!BW.state.hasBook) {
+          $("bookModal")?.classList.remove("hidden");
+          await _loadRemoteBooks();
+          showToast("로컬 모드로 전환했습니다. Google Drive에서 기존 책을 내려받아 이어 쓰세요.", "info");
+        } else {
+          await checkRemoteSyncAndPrompt();
+          showToast("로컬 모드로 전환했습니다. Google Drive 백업 상태를 확인했습니다.", "info");
+        }
       } else {
         await checkRemoteSyncAndPrompt();
       }
