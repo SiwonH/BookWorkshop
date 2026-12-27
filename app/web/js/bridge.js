@@ -103,6 +103,8 @@
 
   const androidPending = new Map();
   let androidSeq = 0;
+  const androidShellPending = new Map();
+  let androidShellSeq = 0;
 
   function isAndroidHost() {
     return Boolean(
@@ -288,6 +290,42 @@
       }
       return { ok: false, error: "외부 브라우저를 열 수 없습니다. 링크를 복사해 직접 열어 주세요." };
     },
+    hasShellUpdater() {
+      return Boolean(
+        (isDesktopShell() &&
+          typeof window.pywebview.api.check_shell_update === "function" &&
+          typeof window.pywebview.api.install_shell_update === "function") ||
+        (isAndroidShell() &&
+          typeof window.BookWorkshopAndroidShell.checkShellUpdateAsync === "function" &&
+          typeof window.BookWorkshopAndroidShell.installShellUpdateAsync === "function")
+      );
+    },
+    async checkShellUpdate(repo = "") {
+      if (isDesktopShell() && typeof window.pywebview.api.check_shell_update === "function") {
+        try {
+          return await window.pywebview.api.check_shell_update(String(repo || ""));
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+      }
+      if (isAndroidShell() && typeof window.BookWorkshopAndroidShell.checkShellUpdateAsync === "function") {
+        return invokeAndroidShellAsync("checkShellUpdateAsync", String(repo || ""), 60000);
+      }
+      return { ok: false, error: "네이티브 셸 업데이터를 지원하지 않습니다." };
+    },
+    async installShellUpdate(repo = "", apkUrl = "") {
+      if (isDesktopShell() && typeof window.pywebview.api.install_shell_update === "function") {
+        try {
+          return await window.pywebview.api.install_shell_update(String(repo || ""));
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+      }
+      if (isAndroidShell() && typeof window.BookWorkshopAndroidShell.installShellUpdateAsync === "function") {
+        return invokeAndroidShellAsync("installShellUpdateAsync", String(apkUrl || ""), 210000);
+      }
+      return { ok: false, error: "네이티브 셸 업데이터를 지원하지 않습니다." };
+    },
   };
 
   function triggerBrowserDownload(url, filename = "") {
@@ -385,6 +423,38 @@
     "install_app_update",
   ]);
 
+  function invokeAndroidShellAsync(fnName, arg, timeoutMs) {
+    return new Promise((resolve) => {
+      const reqId = `shell_${++androidShellSeq}`;
+      const timer = setTimeout(() => {
+        if (!androidShellPending.has(reqId)) return;
+        androidShellPending.delete(reqId);
+        resolve({ ok: false, error: `셸 요청 시간이 초과되었습니다: ${fnName}` });
+      }, timeoutMs || 60000);
+      androidShellPending.set(reqId, { resolve, timer });
+      try {
+        window.BookWorkshopAndroidShell[fnName](reqId, String(arg || ""));
+      } catch (err) {
+        androidShellPending.delete(reqId);
+        clearTimeout(timer);
+        resolve({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    });
+  }
+
+  function resolveAndroidShellRequest(reqId, rawJson) {
+    const entry = androidShellPending.get(reqId);
+    if (!entry) return;
+    androidShellPending.delete(reqId);
+    clearTimeout(entry.timer);
+    try {
+      const parsed = JSON.parse(String(rawJson || "{}"));
+      entry.resolve(parsed && typeof parsed === "object" ? parsed : { ok: true, value: parsed });
+    } catch (err) {
+      entry.resolve({ ok: false, error: `응답 파싱 오류: ${err && err.message ? err.message : err}` });
+    }
+  }
+
   function invokeAndroidApi(method, args) {
     return new Promise((resolve) => {
       const reqId = `req_${++androidSeq}`;
@@ -423,6 +493,14 @@
     window.addEventListener("pywebviewready", () => {
       try {
         BW.backup?.refreshServerConnectionUi?.();
+        if (
+          BW.platform === "web" &&
+          BW.state.appState?.auto_check_updates &&
+          BW.state.appState?.github_repo &&
+          BW.shell?.hasShellUpdater?.()
+        ) {
+          BW.backup?.checkForUpdates?.(true);
+        }
       } catch (_err) {}
     });
   }
@@ -465,6 +543,18 @@
       const entry = androidPending.get(reqId);
       if (entry) {
         androidPending.delete(reqId);
+        clearTimeout(entry.timer);
+        entry.resolve({ ok: false, error: `Base64 디코딩 오류: ${err && err.message ? err.message : err}` });
+      }
+    }
+  };
+  BW._onAndroidShellResultBase64 = (reqId, b64) => {
+    try {
+      resolveAndroidShellRequest(reqId, decodeBase64Utf8(b64));
+    } catch (err) {
+      const entry = androidShellPending.get(reqId);
+      if (entry) {
+        androidShellPending.delete(reqId);
         clearTimeout(entry.timer);
         entry.resolve({ ok: false, error: `Base64 디코딩 오류: ${err && err.message ? err.message : err}` });
       }

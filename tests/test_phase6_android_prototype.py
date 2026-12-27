@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # explorer open is safe/non-crashing on non-Windows
     exp_path = exp_ok["export"]["files"][0]["path"]
     explor = json.loads(android_bridge.dispatch_api("open_path_in_explorer", json.dumps([exp_path])))
-    assert explor["ok"] is True, explor
+    assert explor["ok"] is True and explor.get("unsupported") is True, explor
 
     fl = json.loads(android_bridge.flush_android_backend())
     assert fl["ok"] is True, fl
@@ -524,7 +524,7 @@ for (const rel of config.scripts) {
         self.assertIn("BUNDLED_APP_VERSION", app_gradle)
         self.assertIn("ANDROID_VERSION_CODE", app_gradle)
         self.assertIn("debugKeystoreFile", app_gradle)
-        self.assertIn("val androidBuildVersionCode = 7", app_gradle)
+        self.assertIn("val androidBuildVersionCode = 8", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
 

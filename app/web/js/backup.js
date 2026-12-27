@@ -232,16 +232,23 @@
     const summaryEl = $("updateModalSummary");
     const notesEl = $("updateModalNotes");
     const sizeTxt = formatBytes(info.asset_size);
-    const kindTxt = info.update_type === "bundle"
-      ? "경량 코드 업데이트"
-      : (info.update_type === "apk" ? "안드로이드 앱(APK) 업데이트" : "실행 파일 전체 업데이트");
+    const isDesktopShellTarget = info.update_target === "desktop_shell";
+    const kindTxt = isDesktopShellTarget
+      ? (info.update_type === "bundle" ? "PC 앱(서버 모드) 경량 코드 업데이트" : "PC 실행 파일 전체 업데이트")
+      : (info.update_type === "bundle"
+        ? "경량 코드 업데이트"
+        : (info.update_type === "apk" ? "안드로이드 앱(APK) 업데이트" : "실행 파일 전체 업데이트"));
     const metaParts = [kindTxt];
     if (sizeTxt) metaParts.push(`약 ${sizeTxt}`);
 
     if (summaryEl) {
+      const returnNote = isDesktopShellTarget
+        ? `<br><span style="font-size:12px; color:var(--green);">업데이트 후 서버 모드로 자동 복귀합니다.</span>`
+        : "";
       summaryEl.innerHTML =
         `<strong>새 버전 v${escapeHtml(info.latest_version)}</strong>이 있습니다. 지금 업데이트할까요?<br>` +
-        `<span style="font-size:12.5px; color:var(--muted);">현재 v${escapeHtml(info.current_version)} · ${escapeHtml(metaParts.join(" · "))}</span>`;
+        `<span style="font-size:12.5px; color:var(--muted);">현재 v${escapeHtml(info.current_version)} · ${escapeHtml(metaParts.join(" · "))}</span>` +
+        returnNote;
     }
     const notes = String(info.release_notes || "").trim();
     if (notesEl) {
@@ -272,10 +279,28 @@
     }
     setUpdateModalBusy(true, prepMsg);
     try {
-      if (BW.editor?.flushCurrent) {
-        await BW.editor.flushCurrent();
+      try {
+        if (BW.editor?.flushCurrent) {
+          await BW.editor.flushCurrent();
+        }
+      } catch (_err) {
+        // Transient network error must not block native shell updates
       }
-      const res = await BW.api.callApi("install_app_update");
+      let res;
+      if (info?.update_target === "desktop_shell" || info?.update_target === "android_shell") {
+        res = await BW.shell.installShellUpdate(
+          BW.state.appState?.github_repo || "",
+          info?.apk_download_url || info?.download_url || ""
+        );
+      } else if (isServerModeUi()) {
+        setUpdateModalBusy(false);
+        return showToast(
+          "웹 브라우저에서는 서버를 직접 교체할 수 없습니다. UserLAnd 서버에서 update.sh를 실행하거나 아래 설치 파일을 이용하세요.",
+          "info"
+        );
+      } else {
+        res = await BW.api.callApi("install_app_update");
+      }
       if (!res || !res.ok) {
         setUpdateModalBusy(false);
         return showToast(res?.error || "업데이트 설치 실패", "error");
@@ -390,9 +415,12 @@
     const line = $("updateStatusLine");
     const installBtn = $("installUpdateBtn");
     if (!silent && line) line.textContent = "GitHub Releases에서 최신 버전을 확인하는 중…";
-    const res = await BW.api.callApi("check_app_update");
-    if (!res.ok) {
-      if (!silent && line) line.innerHTML = `<span style="color:var(--danger);">${escapeHtml(res.error || "확인 실패")}</span>`;
+    const useShell = isServerModeUi() && Boolean(BW.shell?.hasShellUpdater?.());
+    const res = useShell
+      ? await BW.shell.checkShellUpdate(BW.state.appState?.github_repo || "")
+      : await BW.api.callApi("check_app_update");
+    if (!res || !res.ok) {
+      if (!silent && line) line.innerHTML = `<span style="color:var(--danger);">${escapeHtml(res?.error || "확인 실패")}</span>`;
       return res;
     }
     if (!res.configured) {
@@ -406,7 +434,10 @@
       const sizeTxt = formatBytes(res.asset_size);
       const sizeBadge = sizeTxt ? ` · ${escapeHtml(sizeTxt)}` : "";
       if (line) {
-        line.innerHTML = `<span style="color:var(--green); font-weight:700;">새 버전 v${escapeHtml(res.latest_version)} 출시됨</span> (현재 v${escapeHtml(res.current_version)}${sizeBadge})`;
+        const targetPrefix = res.update_target === "desktop_shell"
+          ? "PC 앱 새 버전"
+          : (res.update_target === "android_shell" ? "안드로이드 앱 새 버전" : "새 버전");
+        line.innerHTML = `<span style="color:var(--green); font-weight:700;">${targetPrefix} v${escapeHtml(res.latest_version)} 출시됨</span> (현재 v${escapeHtml(res.current_version)}${sizeBadge})`;
       }
       if (!silent || promptedVersion !== res.latest_version) {
         promptedVersion = String(res.latest_version || "");
@@ -416,7 +447,13 @@
       latestUpdateInfo = null;
       installBtn?.classList.add("hidden");
       if (!silent && line) {
-        line.innerHTML = `<span style="color:var(--green);">최신 버전(v${escapeHtml(res.current_version)})을 사용 중입니다.</span>`;
+        if (res.update_target === "desktop_shell") {
+          line.innerHTML = `<span style="color:var(--green);">최신 PC 앱(v${escapeHtml(res.current_version)})을 사용 중입니다.</span>`;
+        } else if (res.update_target === "android_shell") {
+          line.innerHTML = `<span style="color:var(--green);">최신 안드로이드 앱(v${escapeHtml(res.current_version)} · APK #${escapeHtml(String(res.android_version_code || ""))})을 사용 중입니다.</span>`;
+        } else {
+          line.innerHTML = `<span style="color:var(--green);">최신 버전(v${escapeHtml(res.current_version)})을 사용 중입니다.</span>`;
+        }
       }
     }
     return res;
@@ -447,7 +484,13 @@
       urlInput.value = currentUrl;
     }
     if (isRemoteMode) {
-      statusLine.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 내 서버 모드 연결됨</span> · <code>${escapeHtml(currentUrl || (window.location?.origin || ""))}</code>`;
+      let shellBadge = "";
+      if (shellInfo.kind === "desktop" && shellInfo.app_version) {
+        shellBadge = ` · PC 앱 v${escapeHtml(String(shellInfo.app_version))}`;
+      } else if (shellInfo.kind === "android" && shellInfo.android_version_code) {
+        shellBadge = ` · Android APK #${escapeHtml(String(shellInfo.android_version_code))}`;
+      }
+      statusLine.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 내 서버 모드 연결됨</span> · <code>${escapeHtml(currentUrl || (window.location?.origin || ""))}</code>${shellBadge}`;
       switchLocalBtn?.classList.remove("hidden");
     } else {
       statusLine.textContent = "현재 모드: 로컬 단독 모드 (기기 내부 journal.db)";

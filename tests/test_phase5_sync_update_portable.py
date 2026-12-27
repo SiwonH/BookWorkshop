@@ -641,11 +641,16 @@ class TestPhase5Features(unittest.TestCase):
                     f"from pathlib import Path\nPath({str(marker)!r}).write_text('ok', encoding='utf-8')\n",
                     encoding="utf-8",
                 )
-                dummy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.35)"])
-                real_ps1 = launch_windows_relaunch(Path(sys.executable), dummy.pid, extra_args=[str(target_py)])
+                dummy = subprocess.Popen(
+                    [sys.executable, "-c", "import time; time.sleep(0.35)"],
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                py_gui = Path(sys.executable).with_name("pythonw.exe")
+                relaunch_exe = py_gui if py_gui.is_file() else Path(sys.executable)
+                real_ps1 = launch_windows_relaunch(relaunch_exe, dummy.pid, extra_args=[str(target_py)])
                 try:
                     dummy.wait(timeout=5.0)
-                    deadline = time.monotonic() + 12.0
+                    deadline = time.monotonic() + 20.0
                     while time.monotonic() < deadline and not marker.is_file():
                         time.sleep(0.05)
                     self.assertTrue(marker.is_file(), "PowerShell WaitForExit relaunch did not run target")

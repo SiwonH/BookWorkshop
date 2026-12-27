@@ -1406,7 +1406,7 @@ class WorkshopAPI:
                         unsupported=True,
                         message="서버 모드에서는 개별 파일 버튼을 눌러 내려받으세요.",
                     )
-                if sys.platform == "win32":
+                if self.app_mode != "android" and sys.platform == "win32":
                     if target.is_file():
                         subprocess.Popen(f'explorer /select,"{target}"')
                     else:
@@ -2468,6 +2468,67 @@ class DesktopShellBridge:
 
             webbrowser.open(clean)
             return {"ok": True}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def check_shell_update(self, repo_override: str = "") -> dict[str, Any]:
+        try:
+            repo = str(repo_override or "").strip() or str(self._app_state.load().get("github_repo") or "").strip()
+            res = check_github_update(
+                repo,
+                APP_VERSION,
+                platform="desktop",
+                prefer_bundle=WorkshopAPI._supports_bundle_updates(),
+            )
+            if isinstance(res, dict):
+                res["update_target"] = "desktop_shell"
+            return res
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def install_shell_update(self, repo_override: str = "") -> dict[str, Any]:
+        try:
+            info = self.check_shell_update(repo_override)
+            if not info.get("ok"):
+                return info
+            if not info.get("has_update") or not info.get("download_url"):
+                return {"ok": False, "error": "설치할 수 있는 새 PC 앱 버전이 없습니다."}
+            if info.get("update_type") == "bundle" and info.get("bundle_download_url"):
+                installed = download_and_install_bundle(
+                    info["bundle_download_url"],
+                    str(info.get("latest_version") or ""),
+                    default_bundles_dir(self._app_state.global_dir),
+                )
+                if not getattr(sys, "frozen", False):
+                    return {
+                        "ok": True,
+                        "dev_mode": True,
+                        "message": f"개발 모드에서는 자동 재실행을 건너뛰고 번들만 설치했습니다: {installed['bundle_dir']}",
+                        **installed,
+                    }
+                launch_windows_relaunch(Path(sys.executable).resolve(), os.getpid())
+                if self._window is not None:
+                    threading.Timer(0.15, self._window.destroy).start()
+                return {"ok": True, "restarting": True, **installed}
+
+            target_exe = (
+                Path(sys.executable).resolve()
+                if getattr(sys, "frozen", False)
+                else (Path(__file__).resolve().parent.parent / "BookWorkshop.exe")
+            )
+            staged = download_and_stage_update(info["download_url"], target_exe)
+            if not getattr(sys, "frozen", False):
+                return {
+                    "ok": True,
+                    "dev_mode": True,
+                    "update_type": "exe",
+                    "message": f"개발 모드에서는 자동 교체를 건너뛰고 파일만 내려받았습니다: {staged['staged_path']}",
+                    **staged,
+                }
+            launch_windows_self_replace(Path(staged["staged_path"]), target_exe, os.getpid())
+            if self._window is not None:
+                threading.Timer(0.15, self._window.destroy).start()
+            return {"ok": True, "restarting": True, "update_type": "exe", **staged}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 

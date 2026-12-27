@@ -597,6 +597,10 @@ for (const rel of config.scripts) {
             "openRemoteUrl",
             "buildRemoteConnectingHtml",
             "setServerConfig",
+            "checkShellUpdateAsync",
+            "installShellUpdateAsync",
+            "_onAndroidShellResultBase64",
+            "android_version_code",
         ):
             self.assertIn(token, src, f"Missing Android server-mode hook: {token}")
         remote_bridge_match = re.search(r"inner class RemoteUiOnlyBridge\s*\{([^}]*)\}", src, re.DOTALL)
@@ -1140,6 +1144,285 @@ for (const rel of ["js/bridge.js", "js/backup.js"]) {
             self.assertTrue(data["modTrue"]["pullGdrive"])
             self.assertTrue(data["modFalse"]["ok"])
             self.assertEqual(data["modernCalls"], [[True], []])
+
+    def test_desktop_shell_bridge_server_mode_self_update(self) -> None:
+        from unittest.mock import patch
+        from app.updater import build_app_bundle_zip
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            global_dir = tmp_dir / "global"
+            store = AppStateStore(global_dir)
+            store.update(
+                client_mode="server",
+                server_url="http://192.168.45.130:8090",
+                github_repo="SiwonH/BookWorkshop",
+            )
+            bundle_zip = tmp_dir / "app_bundle.zip"
+            build_app_bundle_zip(ROOT_DIR / "app", bundle_zip, version="1.9.9")
+
+            shell = DesktopShellBridge(store, "http://192.168.45.130:8090")
+            self.assertTrue(shell.get_shell_info().get("app_version"))
+
+            fake_update = {
+                "ok": True,
+                "configured": True,
+                "has_update": True,
+                "update_type": "bundle",
+                "current_version": "1.0.13",
+                "latest_version": "1.9.9",
+                "download_url": "https://example.com/app_bundle.zip",
+                "bundle_download_url": "https://example.com/app_bundle.zip",
+            }
+            with patch("app.main.check_github_update", return_value=fake_update), patch(
+                "app.updater._default_binary_downloader",
+                side_effect=lambda _u, dest, _t: dest.write_bytes(bundle_zip.read_bytes()),
+            ):
+                chk = shell.check_shell_update()
+                self.assertTrue(chk["ok"])
+                self.assertEqual(chk["update_target"], "desktop_shell")
+
+                inst = shell.install_shell_update()
+                self.assertTrue(inst["ok"], inst)
+                self.assertTrue(inst.get("dev_mode"))
+
+            active_file = global_dir / "bundles" / "active.json"
+            self.assertTrue(active_file.is_file())
+            active = json.loads(active_file.read_text(encoding="utf-8"))
+            self.assertEqual(active["version"], "1.9.9")
+            self.assertEqual(active["dir"], "v1.9.9")
+            # Server mode configuration must stay untouched across self-update
+            self.assertEqual(store.load()["client_mode"], "server")
+            self.assertEqual(store.load()["server_url"], "http://192.168.45.130:8090")
+
+    def test_js_server_mode_shell_updater_desktop_and_android(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
+        has_hidden = {}
+        for m in re.finditer(r'<[^>]*\bid=["\']([^"\']+)["\'][^>]*>', html):
+            cls_match = re.search(r'class=["\']([^"\']*)["\']', m.group(0))
+            has_hidden[m.group(1)] = bool(cls_match and "hidden" in cls_match.group(1).split())
+
+        node_script = r"""
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+class MockClassList {
+  constructor() { this.set = new Set(); }
+  add(...c) { c.forEach((x) => x && this.set.add(x)); }
+  remove(...c) { c.forEach((x) => this.set.delete(x)); }
+  contains(c) { return this.set.has(c); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this.set.has(c)) { this.set.delete(c); return false; }
+      this.set.add(c); return true;
+    }
+    if (force) this.set.add(c); else this.set.delete(c);
+    return Boolean(force);
+  }
+}
+
+class MockNode {
+  constructor(tag, id = "") {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id;
+    this.nodeType = tag === "#text" ? 3 : 1;
+    this.classList = new MockClassList();
+    this.dataset = {};
+    this.style = { setProperty() {}, removeProperty() {} };
+    this.listeners = {};
+    this.childNodes = [];
+    this._text = "";
+    this.innerHTML = "";
+    this.disabled = false;
+  }
+  get textContent() { return this._text; }
+  set textContent(v) { this._text = String(v ?? ""); }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  removeEventListener() {}
+  async dispatchEvent(e) {
+    for (const fn of this.listeners[e.type] || []) {
+      await fn({ preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this, ...e });
+    }
+  }
+  appendChild(n) { this.childNodes.push(n); return n; }
+  remove() {}
+  focus() {}
+  select() {}
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+}
+
+function makeEnv(setupExtras) {
+  const byId = {};
+  for (const id of config.htmlIds) {
+    const el = new MockNode("div", id);
+    if (config.hasHidden[id]) el.classList.add("hidden");
+    byId[id] = el;
+  }
+  const mockDoc = {
+    readyState: "loading",
+    visibilityState: "visible",
+    documentElement: Object.assign(new MockNode("html"), { setAttribute() {}, getAttribute() { return "light"; } }),
+    body: new MockNode("body"),
+    getElementById: (id) => byId[id] || null,
+    createElement: (tag) => new MockNode(tag),
+    createTextNode: (t) => { const n = new MockNode("#text"); n.textContent = t; return n; },
+    addEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const rpcCalls = [];
+  const sandbox = {
+    console: { log() {}, warn() {}, error() {} },
+    document: mockDoc,
+    location: { protocol: "http:", hostname: "192.168.45.130", origin: "http://192.168.45.130:8090", replace() {} },
+    navigator: { onLine: true, userAgent: "Windows" },
+    atob: (s) => Buffer.from(s, "base64").toString("binary"),
+    TextDecoder,
+    fetch: async (_url, opts) => {
+      const req = JSON.parse(opts.body || "{}");
+      rpcCalls.push(req.method);
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    requestAnimationFrame: (fn) => { fn(); return 0; },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.removeEventListener = () => {};
+  setupExtras(sandbox);
+  const ctx = vm.createContext(sandbox);
+  for (const rel of ["js/bridge.js", "js/backup.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(config.webDir, rel), "utf8"), ctx, { filename: rel });
+  }
+  sandbox.BW.state.appMode = "server";
+  sandbox.BW.state.appState = { github_repo: "SiwonH/BookWorkshop", auto_check_updates: true };
+  sandbox.BW.backup.bindBackupEvents();
+  return { sandbox, byId, rpcCalls };
+}
+
+(async () => {
+  // 1. Desktop server-mode shell updater
+  const deskLog = [];
+  const d = makeEnv((sb) => {
+    sb.pywebview = {
+      api: {
+        async switch_to_local_mode() { return { ok: true }; },
+        async get_shell_info() { return { ok: true, platform: "desktop", client_mode: "server", server_url: "http://192.168.45.130:8090", app_version: "1.0.9" }; },
+        async set_server_url(u) { return { ok: true, server_url: u }; },
+        async open_external_url() { return { ok: true }; },
+        async check_shell_update(repo) {
+          deskLog.push(["check", repo]);
+          return {
+            ok: true, configured: true, has_update: true, update_type: "bundle",
+            update_target: "desktop_shell", current_version: "1.0.9", latest_version: "1.0.13",
+            asset_size: 210000, download_url: "https://example.com/app_bundle.zip",
+            bundle_download_url: "https://example.com/app_bundle.zip",
+          };
+        },
+        async install_shell_update(repo) {
+          deskLog.push(["install", repo]);
+          return { ok: true, restarting: true };
+        },
+      },
+    };
+  });
+  await d.sandbox.BW.backup.checkForUpdates(false);
+  const deskModalOpen = !d.byId.updatePromptModal.classList.contains("hidden");
+  const deskReturnNote = d.byId.updateModalSummary.innerHTML.includes("서버 모드로 자동 복귀");
+  await d.byId.updateNowBtn.dispatchEvent({ type: "click" });
+
+  // 2. Android server-mode shell updater (needs_permission -> launched)
+  const andLog = [];
+  let installAttempt = 0;
+  const a = makeEnv((sb) => {
+    const reply = (reqId, obj) => {
+      const b64 = Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
+      setTimeout(() => sb.BW._onAndroidShellResultBase64(reqId, b64), 5);
+    };
+    sb.BookWorkshopAndroidShell = {
+      getShellInfo: () => JSON.stringify({ platform: "android", client_mode: "server", server_url: "http://192.168.45.130:8090", app_version: "1.0.11", android_version_code: 7 }),
+      setServerConfig: () => true,
+      switchToLocalMode: () => true,
+      checkShellUpdateAsync(reqId, repo) {
+        andLog.push(["check", repo]);
+        reply(reqId, {
+          ok: true, configured: true, has_update: true, update_type: "apk",
+          update_target: "android_shell", current_version: "1.0.11", latest_version: "1.0.13",
+          android_version_code: 7, required_android_code: 8,
+          asset_size: 32600000, download_url: "https://example.com/BookWorkshop-android-debug.apk",
+          apk_download_url: "https://example.com/BookWorkshop-android-debug.apk",
+        });
+      },
+      installShellUpdateAsync(reqId, apkUrl) {
+        andLog.push(["install", apkUrl]);
+        installAttempt += 1;
+        if (installAttempt === 1) {
+          reply(reqId, { ok: true, needs_install_permission: true, message: "이 출처 허용 필요" });
+        } else {
+          reply(reqId, { ok: true, apk_installer_launched: true, message: "설치 화면 열림" });
+        }
+      },
+    };
+  });
+  await a.sandbox.BW.backup.checkForUpdates(false);
+  const andModalOpen = !a.byId.updatePromptModal.classList.contains("hidden");
+  await a.byId.updateNowBtn.dispatchEvent({ type: "click" });
+  const andStillOpenAfterPerm = !a.byId.updatePromptModal.classList.contains("hidden");
+  await a.byId.updateNowBtn.dispatchEvent({ type: "click" });
+  const andClosedAfterLaunch = a.byId.updatePromptModal.classList.contains("hidden");
+
+  process.stdout.write(JSON.stringify({
+    deskLog,
+    deskRpcCalls: d.rpcCalls,
+    deskModalOpen,
+    deskReturnNote,
+    andLog,
+    andRpcCalls: a.rpcCalls,
+    andModalOpen,
+    andStillOpenAfterPerm,
+    andClosedAfterLaunch,
+  }));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err));
+  process.exit(1);
+});
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "cfg.json"
+            js_runner = Path(tmp) / "shell_updater_smoke.js"
+            cfg_path.write_text(
+                json.dumps({"webDir": str(WEB_DIR), "htmlIds": html_ids, "hasHidden": has_hidden}),
+                encoding="utf-8",
+            )
+            js_runner.write_text(node_script, encoding="utf-8")
+            proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"Shell updater smoke failed:\n{proc.stderr}\n{proc.stdout}")
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["deskLog"], [["check", "SiwonH/BookWorkshop"], ["install", "SiwonH/BookWorkshop"]])
+            self.assertNotIn("install_app_update", data["deskRpcCalls"])
+            self.assertTrue(data["deskModalOpen"])
+            self.assertTrue(data["deskReturnNote"])
+            self.assertEqual(
+                data["andLog"],
+                [
+                    ["check", "SiwonH/BookWorkshop"],
+                    ["install", "https://example.com/BookWorkshop-android-debug.apk"],
+                    ["install", "https://example.com/BookWorkshop-android-debug.apk"],
+                ],
+            )
+            self.assertNotIn("install_app_update", data["andRpcCalls"])
+            self.assertTrue(data["andModalOpen"])
+            self.assertTrue(data["andStillOpenAfterPerm"])
+            self.assertTrue(data["andClosedAfterLaunch"])
 
 
 if __name__ == "__main__":

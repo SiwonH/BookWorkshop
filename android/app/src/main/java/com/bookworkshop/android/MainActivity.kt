@@ -42,6 +42,7 @@ import androidx.webkit.WebViewAssetLoader
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -49,6 +50,7 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.zip.ZipFile
 
 class MainActivity : AppCompatActivity() {
 
@@ -165,6 +167,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun sendShellResult(reqId: String, payload: JSONObject) {
+        val b64 = Base64.encodeToString(
+            payload.toString().toByteArray(StandardCharsets.UTF_8),
+            Base64.NO_WRAP,
+        )
+        val safeReqId = reqId.replace("'", "\\'")
+        mainHandler.post {
+            webView?.evaluateJavascript(
+                "window.BW && window.BW._onAndroidShellResultBase64 && window.BW._onAndroidShellResultBase64('$safeReqId', '$b64');",
+                null,
+            )
+        }
+    }
+
     inner class AndroidShellBridge {
         @JavascriptInterface
         fun getShellInfo(): String {
@@ -172,7 +188,214 @@ class MainActivity : AppCompatActivity() {
             obj.put("platform", "android")
             obj.put("client_mode", getSavedClientMode())
             obj.put("server_url", getSavedServerUrl())
+            obj.put("app_version", BuildConfig.BUNDLED_APP_VERSION)
+            obj.put("android_version_code", BuildConfig.ANDROID_VERSION_CODE)
             return obj.toString()
+        }
+
+        @JavascriptInterface
+        fun checkShellUpdateAsync(reqId: String, repo: String) {
+            workerExecutor.execute {
+                val res = JSONObject()
+                res.put("update_target", "android_shell")
+                res.put("current_version", BuildConfig.BUNDLED_APP_VERSION)
+                res.put("android_version_code", BuildConfig.ANDROID_VERSION_CODE)
+                try {
+                    val cleanRepo = repo.trim()
+                        .removePrefix("https://github.com/")
+                        .removePrefix("http://github.com/")
+                        .trim('/')
+                    if (cleanRepo.isBlank()) {
+                        res.put("ok", true)
+                        res.put("configured", false)
+                        res.put("has_update", false)
+                        sendShellResult(reqId, res)
+                        return@execute
+                    }
+                    if (!Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""").matches(cleanRepo)) {
+                        res.put("ok", false)
+                        res.put("error", "올바른 GitHub 저장소 형식이 아닙니다.")
+                        sendShellResult(reqId, res)
+                        return@execute
+                    }
+                    var conn: HttpURLConnection? = null
+                    val code: Int
+                    val bodyText: String
+                    try {
+                        conn = (URL("https://api.github.com/repos/$cleanRepo/releases/latest").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 10000
+                            readTimeout = 10000
+                            instanceFollowRedirects = true
+                            setRequestProperty("Accept", "application/vnd.github+json")
+                            setRequestProperty("User-Agent", "BookWorkshop-Android")
+                        }
+                        code = conn.responseCode
+                        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                        bodyText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                    } finally {
+                        try {
+                            conn?.disconnect()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (code == 404) {
+                        res.put("ok", true)
+                        res.put("configured", true)
+                        res.put("repo", cleanRepo)
+                        res.put("has_update", false)
+                        sendShellResult(reqId, res)
+                        return@execute
+                    }
+                    if (code !in 200..299) {
+                        res.put("ok", false)
+                        res.put("error", "GitHub API 오류 (HTTP $code)")
+                        sendShellResult(reqId, res)
+                        return@execute
+                    }
+                    val rel = JSONObject(bodyText)
+                    val tag = rel.optString("tag_name", "").trim()
+                    val relBody = rel.optString("body", "")
+                    val htmlUrl = rel.optString("html_url", "")
+                    val assets = rel.optJSONArray("assets") ?: JSONArray()
+                    val requiredCode = Regex("""android_min_code\s*[:=]\s*(\d+)""", RegexOption.IGNORE_CASE)
+                        .find(relBody)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+                    var apkName = ""
+                    var apkUrl = ""
+                    var apkSize = 0L
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optString("name", "")
+                        val dl = a.optString("browser_download_url", "")
+                        if (name == "BookWorkshop-android-debug.apk" && dl.startsWith("https://")) {
+                            apkName = name
+                            apkUrl = dl
+                            apkSize = a.optLong("size", 0L)
+                            break
+                        }
+                        if (apkUrl.isBlank() && name.lowercase().endsWith(".apk") && dl.startsWith("https://")) {
+                            apkName = name
+                            apkUrl = dl
+                            apkSize = a.optLong("size", 0L)
+                        }
+                    }
+                    val hasUpdate = requiredCode > BuildConfig.ANDROID_VERSION_CODE && apkUrl.startsWith("https://")
+                    res.put("ok", true)
+                    res.put("configured", true)
+                    res.put("repo", cleanRepo)
+                    res.put("has_update", hasUpdate)
+                    res.put("latest_version", tag.trimStart('v', 'V'))
+                    res.put("tag_name", tag)
+                    res.put("release_url", htmlUrl)
+                    res.put("release_notes", relBody)
+                    res.put("update_type", if (hasUpdate) "apk" else "")
+                    res.put("asset_name", apkName)
+                    res.put("asset_size", apkSize)
+                    res.put("download_url", apkUrl)
+                    res.put("apk_download_url", apkUrl)
+                    res.put("required_android_code", requiredCode)
+                    sendShellResult(reqId, res)
+                } catch (exc: Exception) {
+                    res.put("ok", false)
+                    res.put("error", "업데이트 확인 실패: ${exc.message ?: exc}")
+                    sendShellResult(reqId, res)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun installShellUpdateAsync(reqId: String, apkUrl: String) {
+            workerExecutor.execute {
+                val res = JSONObject()
+                try {
+                    val cleanUrl = apkUrl.trim()
+                    if (!cleanUrl.startsWith("https://")) {
+                        res.put("ok", false)
+                        res.put("error", "안전한 HTTPS APK 주소가 필요합니다.")
+                        sendShellResult(reqId, res)
+                        return@execute
+                    }
+                    val updatesDir = File(filesDir, "updates")
+                    updatesDir.mkdirs()
+                    val tmpFile = File(updatesDir, "BookWorkshop-update.apk.tmp")
+                    val destApk = File(updatesDir, "BookWorkshop-update.apk")
+                    if (tmpFile.exists()) tmpFile.delete()
+                    var conn: HttpURLConnection? = null
+                    try {
+                        conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 15000
+                            readTimeout = 60000
+                            instanceFollowRedirects = true
+                            setRequestProperty("User-Agent", "BookWorkshop-Android")
+                        }
+                        val code = conn.responseCode
+                        if (code !in 200..299) {
+                            res.put("ok", false)
+                            res.put("error", "APK 다운로드 실패 (HTTP $code)")
+                            sendShellResult(reqId, res)
+                            return@execute
+                        }
+                        conn.inputStream.use { input ->
+                            tmpFile.outputStream().use { output ->
+                                input.copyTo(output)
+                            }
+                        }
+                    } finally {
+                        try {
+                            conn?.disconnect()
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (!tmpFile.isFile || tmpFile.length() < 1024L) {
+                        tmpFile.delete()
+                        res.put("ok", false)
+                        res.put("error", "다운로드된 APK 파일이 비정상적으로 작습니다.")
+                        sendShellResult(reqId, res)
+                        return@execute
+                    }
+                    val hasManifest = try {
+                        ZipFile(tmpFile).use { zf -> zf.getEntry("AndroidManifest.xml") != null }
+                    } catch (_: Exception) {
+                        false
+                    }
+                    if (!hasManifest) {
+                        tmpFile.delete()
+                        res.put("ok", false)
+                        res.put("error", "유효한 APK 파일이 아닙니다.")
+                        sendShellResult(reqId, res)
+                        return@execute
+                    }
+                    if (destApk.exists()) destApk.delete()
+                    if (!tmpFile.renameTo(destApk)) {
+                        tmpFile.copyTo(destApk, overwrite = true)
+                        tmpFile.delete()
+                    }
+                    val status = AndroidAppUpdater().installApk(destApk.absolutePath)
+                    when (status) {
+                        "needs_permission" -> {
+                            res.put("ok", true)
+                            res.put("needs_install_permission", true)
+                            res.put("message", "안드로이드 설정에서 '이 출처 허용'을 켠 뒤 다시 「지금 업데이트」를 눌러 주세요.")
+                        }
+                        "launched" -> {
+                            res.put("ok", true)
+                            res.put("apk_installer_launched", true)
+                            res.put("message", "안드로이드 설치 화면이 열렸습니다. '업데이트'를 눌러 완료하세요.")
+                        }
+                        else -> {
+                            res.put("ok", false)
+                            res.put("error", "APK 설치 화면을 열지 못했습니다: $status")
+                        }
+                    }
+                    sendShellResult(reqId, res)
+                } catch (exc: Exception) {
+                    res.put("ok", false)
+                    res.put("error", "APK 업데이트 실패: ${exc.message ?: exc}")
+                    sendShellResult(reqId, res)
+                }
+            }
         }
 
         @JavascriptInterface
