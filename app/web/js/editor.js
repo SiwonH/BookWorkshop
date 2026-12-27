@@ -45,7 +45,7 @@
   };
 
   function isWebMode() {
-    return BW.platform === "web" || BW.state.appMode === "server";
+    return Boolean(BW.state.remoteMode);
   }
 
   function formatOfflineElapsed(ms) {
@@ -78,8 +78,7 @@
       textEl.textContent = `서버와 ${elapsed}째 연결되지 않았습니다${pendingTxt}. 백그라운드에서 계속 재시도 중입니다.`;
     }
     const localBtn = $("offlineAlertLocalBtn");
-    const hasNativeShell = Boolean(BW.shell?.isDesktopShell?.() || BW.shell?.isAndroidShell?.());
-    localBtn?.classList.toggle("hidden", !hasNativeShell);
+    localBtn?.classList.toggle("hidden", !isWebMode());
   }
 
   function markOnlineRecovered() {
@@ -2152,14 +2151,12 @@
         isWebMode() &&
         !editorState.manuscriptLocked &&
         !editorState.offlineUnlocked &&
-        !editorState.queue.length &&
-        typeof navigator !== "undefined" &&
-        typeof navigator.sendBeacon === "function"
+        !editorState.queue.length
       ) {
         try {
-          navigator.sendBeacon("/api/lock/release", JSON.stringify({ client_id: BW.device?.getId?.() || "" }));
+          BW.api.callApi("release_edit_lock", BW.device?.getId?.() || "");
         } catch (_err) {
-          // Ignore beacon errors during unload
+          // Ignore errors during unload
         }
       }
     });
@@ -2191,13 +2188,25 @@
         cancelText: "계속 재시도",
       });
       if (!ok) return;
-      let sr = null;
+      stopOfflineWatch();
+      stopEditLockHeartbeat();
+      stopHandoverPoll();
+      let res = null;
       try {
-        sr = await BW.shell?.switchToLocalMode?.(true);
+        res = await BW.api.callApi("switch_to_local_mode", true);
       } catch (err) {
-        sr = { ok: false, error: err && err.message ? err.message : String(err) };
+        res = { ok: false, error: err && err.message ? err.message : String(err) };
       }
-      if (!sr || !sr.ok) showToast(sr?.error || "로컬 모드 전환 실패", "error");
+      if (!res || !res.ok) return showToast(res?.error || "로컬 모드 전환 실패", "error");
+      editorState.offlineSinceMs = 0;
+      editorState.offlineAlertShown = false;
+      editorState.offlineAlertDismissed = false;
+      renderOfflineAlertBanner();
+      await BW.app?.applyBootstrapPayload?.(res);
+      if (res.auto_pull_gdrive && BW.app?.runBackgroundStartupChecks) {
+        BW.app.runBackgroundStartupChecks(res);
+      }
+      showToast("로컬 모드로 전환했습니다.", "success");
     });
     window.addEventListener("offline", () => {
       markOfflineDetected();
@@ -2359,5 +2368,9 @@
     markOfflineDetected,
     markOnlineRecovered,
     stopOfflineWatch,
+    stopEditLockTimers: () => {
+      stopEditLockHeartbeat();
+      stopHandoverPoll();
+    },
   };
 })();

@@ -141,14 +141,18 @@
     BW.state.appVersion = data.app_version || "1.0.0";
     BW.state.appMode = data.app_mode || "normal";
     BW.state.androidVersionCode = Number(data.android_version_code || 0);
+    BW.state.remoteMode = Boolean(data.remote_mode);
+    BW.state.serverUrl = String(data.server_url || "");
+    BW.state.serverVersion = String(data.server_version || "");
+    stopServerConnectRetry();
+    $("serverConnectingModal")?.classList.add("hidden");
+    $("serverPasswordModal")?.classList.add("hidden");
     if (BW.state.appMode === "android") {
       document.body.classList.add("platform-android");
       document.querySelectorAll('.pub-fmt-chk[value="docx"]').forEach((chk) => {
         chk.checked = false;
         chk.disabled = true;
       });
-    } else if (BW.state.appMode === "server") {
-      document.body.classList.add("platform-web");
     }
     BW.state.appState = data.app_state || BW.state.appState;
     applyTheme(BW.state.appState.theme, BW.state.appState.palette);
@@ -159,14 +163,15 @@
       $("appVersionBadge").textContent = `v${BW.state.appVersion}`;
     }
     if ($("appModeBadge")) {
+      const remoteTag = BW.state.remoteMode ? " · 내 서버 연결" : "";
       $("appModeBadge").textContent =
         BW.state.appMode === "test"
           ? "· [TEST 격리 모드]"
           : (BW.state.appMode === "guest"
             ? "· [공용 PC 임시 모드]"
             : (BW.state.appMode === "android"
-              ? `· [안드로이드${BW.state.androidVersionCode ? ` APK #${BW.state.androidVersionCode}` : ""}]`
-              : (BW.state.appMode === "server" ? "· [웹 서버 모드]" : "")));
+              ? `· [안드로이드${BW.state.androidVersionCode ? ` APK #${BW.state.androidVersionCode}` : ""}${remoteTag}]`
+              : (BW.state.remoteMode ? "· [내 서버 연결]" : "")));
     }
     if ($("githubRepoInput")) {
       $("githubRepoInput").value = BW.state.appState.github_repo || "";
@@ -215,13 +220,109 @@
     } else {
       BW.editor.clearScene("활성 씬이 없습니다. 목차에서 새 씬을 추가하세요.");
     }
-    if (BW.platform === "web" || BW.state.appMode === "server") {
+    if (BW.state.remoteMode) {
+      Promise.resolve(BW.offline?.saveSnapshot?.("bootstrap", data)).catch(() => {});
       await BW.editor?.refreshEditLockStatus?.(data.edit_lock || null);
       setTimeout(() => BW.editor?.prefetchAllScenesForOffline?.(), 300);
     }
     BW.publish?.refresh();
     BW.backup?.refresh();
     BW.backup?.refreshServerConnectionUi?.();
+  }
+
+  let serverConnectRetryTimer = null;
+  let serverConnectAttempts = 0;
+
+  function stopServerConnectRetry() {
+    if (serverConnectRetryTimer !== null) {
+      clearInterval(serverConnectRetryTimer);
+      serverConnectRetryTimer = null;
+    }
+    serverConnectAttempts = 0;
+  }
+
+  function showServerConnectingModal(boot) {
+    const url = String(boot?.server_url || BW.state.serverUrl || "").trim();
+    if (boot?.app_state) {
+      BW.state.appState = boot.app_state;
+      applyTheme(boot.app_state.theme, boot.app_state.palette);
+    }
+    BW.state.remoteMode = true;
+    BW.state.serverUrl = url;
+    if ($("serverConnectingUrlText")) $("serverConnectingUrlText").textContent = url;
+    if ($("serverConnChangeUrlInput")) $("serverConnChangeUrlInput").value = url;
+    if ($("serverConnectingStatusText")) {
+      $("serverConnectingStatusText").textContent = `자동으로 3초마다 재시도합니다. ${boot?.error || ""}`.trim();
+    }
+    $("bookTitleHeading") && ($("bookTitleHeading").textContent = "서버 연결 중...");
+    $("serverPasswordModal")?.classList.add("hidden");
+    $("serverConnectingModal")?.classList.remove("hidden");
+    if (serverConnectRetryTimer === null) {
+      serverConnectRetryTimer = setInterval(async () => {
+        if ($("serverConnectingModal")?.classList.contains("hidden")) {
+          stopServerConnectRetry();
+          return;
+        }
+        serverConnectAttempts += 1;
+        if ($("serverConnectingStatusText")) {
+          $("serverConnectingStatusText").textContent = `서버 연결 재시도 중 (${serverConnectAttempts}회)…`;
+        }
+        const retryBoot = await BW.api.callApi("get_bootstrap");
+        if (retryBoot && retryBoot.ok) {
+          stopServerConnectRetry();
+          $("serverConnectingModal")?.classList.add("hidden");
+          await applyBootstrapPayload(retryBoot);
+          setTimeout(() => runBackgroundStartupChecks(retryBoot), 400);
+          showToast("서버에 연결되었습니다.", "success");
+        } else if (retryBoot && retryBoot.auth_required) {
+          stopServerConnectRetry();
+          showServerPasswordModal(retryBoot);
+        } else if ($("serverConnectingStatusText")) {
+          $("serverConnectingStatusText").textContent = `자동으로 3초마다 재시도합니다 (${serverConnectAttempts}회 실패). ${retryBoot?.error || ""}`.trim();
+        }
+      }, 3000);
+    }
+  }
+
+  function showServerPasswordModal(boot) {
+    stopServerConnectRetry();
+    const url = String(boot?.server_url || BW.state.serverUrl || "").trim();
+    if (boot?.app_state) {
+      BW.state.appState = boot.app_state;
+      applyTheme(boot.app_state.theme, boot.app_state.palette);
+    }
+    BW.state.remoteMode = true;
+    BW.state.serverUrl = url;
+    if ($("serverPasswordUrlText")) $("serverPasswordUrlText").textContent = url;
+    if ($("serverPasswordErrorBox")) {
+      const msg = String(boot?.error || "").trim();
+      $("serverPasswordErrorBox").textContent = msg;
+      $("serverPasswordErrorBox").classList.toggle("hidden", !msg || msg === "서버 비밀번호가 필요합니다.");
+    }
+    if ($("serverPasswordInput")) $("serverPasswordInput").value = "";
+    $("serverConnectingModal")?.classList.add("hidden");
+    $("serverPasswordModal")?.classList.remove("hidden");
+    requestAnimationFrame(() => $("serverPasswordInput")?.focus());
+  }
+
+  async function handleBootstrapResult(boot) {
+    if (boot && boot.ok) {
+      stopServerConnectRetry();
+      await applyBootstrapPayload(boot);
+      setTimeout(() => runBackgroundStartupChecks(boot), 400);
+      return;
+    }
+    if (boot && boot.remote_mode && boot.auth_required) {
+      showServerPasswordModal(boot);
+      return;
+    }
+    if (boot && boot.remote_mode && boot.network_error) {
+      showServerConnectingModal(boot);
+      return;
+    }
+    const heading = $("bookTitleHeading");
+    if (heading) heading.textContent = "연결 오류";
+    await applyBootstrapPayload(boot);
   }
 
   let _syncSidebarArrows = () => {};
@@ -262,6 +363,12 @@
   function handleAndroidBack() {
     if (BW.ui?.closeActiveDialog?.()) return true;
     if ($("conflictResolveModal") && !$("conflictResolveModal").classList.contains("hidden")) {
+      return true;
+    }
+    if (!$("serverConnectingModal")?.classList.contains("hidden") && !BW.state.hasBook) {
+      return true;
+    }
+    if (!$("serverPasswordModal")?.classList.contains("hidden") && !BW.state.hasBook) {
       return true;
     }
     const modalIds = [
@@ -899,6 +1006,75 @@
     bindEnterClick("milestoneLabelInput", "milestoneSaveBtn");
     bindEnterClick("bookSearchInput", "bookSearchPreviewBtn");
 
+    // Server connecting & password modal handlers
+    const switchLocalFromModal = async (pullGdrive) => {
+      stopServerConnectRetry();
+      const res = await BW.api.callApi("switch_to_local_mode", Boolean(pullGdrive));
+      if (!res || !res.ok) return showToast(res?.error || "로컬 모드 전환 실패", "error");
+      $("serverConnectingModal")?.classList.add("hidden");
+      $("serverPasswordModal")?.classList.add("hidden");
+      await applyBootstrapPayload(res);
+      if (res.auto_pull_gdrive) {
+        await runBackgroundStartupChecks(res);
+      }
+      showToast("로컬 모드로 전환했습니다.", "success");
+    };
+    $("serverConnSwitchLocalPullBtn")?.addEventListener("click", () => switchLocalFromModal(true));
+    $("serverConnSwitchLocalBtn")?.addEventListener("click", () => switchLocalFromModal(false));
+    $("serverPasswordLocalBtn")?.addEventListener("click", () => switchLocalFromModal(false));
+    $("serverConnOpenCacheBtn")?.addEventListener("click", async () => {
+      stopServerConnectRetry();
+      const cachedBoot = await BW.offline?.getSnapshot?.("bootstrap");
+      if (!cachedBoot || !cachedBoot.ok) {
+        showToast("저장된 오프라인 캐시가 없습니다. 로컬 모드로 전환해 주세요.", "info");
+        return;
+      }
+      $("serverConnectingModal")?.classList.add("hidden");
+      await applyBootstrapPayload({ ...cachedBoot, remote_mode: true });
+      BW.editor?.markOfflineDetected?.();
+      showToast("오프라인 캐시로 열었습니다 (연결 복구 시 자동 동기화).", "info");
+    });
+    $("serverConnChangeUrlBtn")?.addEventListener("click", async () => {
+      const val = $("serverConnChangeUrlInput")?.value.trim() || "";
+      if (!val) return showToast("서버 주소를 입력하세요.", "error");
+      const r = await BW.api.callApi("set_server_connection", "server", val);
+      if (!r || !r.ok) return showToast(r?.error || "주소 변경 실패", "error");
+      if ($("serverConnectingUrlText")) $("serverConnectingUrlText").textContent = r.server_url || val;
+      if ($("serverConnectingStatusText")) $("serverConnectingStatusText").textContent = "새 서버 주소로 연결하는 중…";
+      const boot = await BW.api.callApi("get_bootstrap");
+      await handleBootstrapResult(boot);
+    });
+    const submitServerPassword = async () => {
+      const pw = $("serverPasswordInput")?.value || "";
+      const errBox = $("serverPasswordErrorBox");
+      const btn = $("serverPasswordSubmitBtn");
+      if (!pw) return showToast("비밀번호를 입력하세요.", "error");
+      if (btn) btn.disabled = true;
+      if (errBox) errBox.classList.add("hidden");
+      try {
+        const loginRes = await BW.api.callApi("server_auth_login", pw);
+        if (!loginRes || !loginRes.ok) {
+          if (errBox) {
+            errBox.textContent = loginRes?.error || "비밀번호가 올바르지 않습니다.";
+            errBox.classList.remove("hidden");
+          }
+          return;
+        }
+        $("serverPasswordModal")?.classList.add("hidden");
+        const boot = await BW.api.callApi("get_bootstrap");
+        await handleBootstrapResult(boot);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+    $("serverPasswordSubmitBtn")?.addEventListener("click", submitServerPassword);
+    $("serverPasswordInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
+        e.preventDefault();
+        submitServerPassword();
+      }
+    });
+
     // Startup Google Login modal handlers
     const dismissStartupLoginModal = () => {
       $("googleLoginModal")?.classList.add("hidden");
@@ -907,7 +1083,7 @@
     $("startupSkipLoginBtn")?.addEventListener("click", dismissStartupLoginModal);
     $("closeGoogleLoginModalBtn")?.addEventListener("click", dismissStartupLoginModal);
     $("startupGoogleLoginBtn")?.addEventListener("click", async () => {
-      if (BW.platform === "web" || BW.state.appMode === "server") {
+      if (BW.state.remoteMode) {
         await BW.backup?.openServerGdriveLoginModal?.();
         return;
       }
@@ -961,7 +1137,7 @@
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         syncGdriveAuthOnResume();
-        if (BW.platform === "web") {
+        if (BW.state.remoteMode) {
           BW.editor?.refreshEditLockStatus?.();
           if (BW.editor?.hasUnsentChanges?.()) BW.editor?.kickOfflineSync?.();
           else BW.editor?.checkServerRevisionOnResume?.();
@@ -970,7 +1146,7 @@
     });
     if (typeof window.addEventListener === "function") {
       window.addEventListener("online", () => {
-        if (BW.platform === "web") {
+        if (BW.state.remoteMode) {
           BW.editor?.refreshEditLockStatus?.();
           if (BW.editor?.hasUnsentChanges?.()) {
             showToast("네트워크가 복구되어 오프라인 편집본을 동기화합니다.", "info");
@@ -980,7 +1156,7 @@
       });
       window.addEventListener("focus", () => {
         syncGdriveAuthOnResume();
-        if (BW.platform === "web") {
+        if (BW.state.remoteMode) {
           BW.editor?.refreshEditLockStatus?.();
         }
       });
@@ -1092,6 +1268,8 @@
       if (e.key === "Escape") {
         if (!$("shutdownModal")?.classList.contains("hidden")) return;
         if (!$("conflictResolveModal")?.classList.contains("hidden")) return;
+        if (!$("serverConnectingModal")?.classList.contains("hidden") && !BW.state.hasBook) return;
+        if (!$("serverPasswordModal")?.classList.contains("hidden") && !BW.state.hasBook) return;
         if (BW.ui?.closeActiveDialog?.()) return;
         if (!$("googleLoginModal")?.classList.contains("hidden")) {
           $("googleLoginModal")?.classList.add("hidden");
@@ -1243,27 +1421,11 @@
         (name) => !BW[name]
       );
       if (missingMods.length > 0) {
-        if (BW.platform === "web") {
-          let alreadyRetried = false;
-          try {
-            alreadyRetried = Boolean(typeof sessionStorage !== "undefined" && sessionStorage.getItem("bw_init_reload_once") === "1");
-            if (!alreadyRetried && typeof sessionStorage !== "undefined") {
-              sessionStorage.setItem("bw_init_reload_once", "1");
-            }
-          } catch (_err) {}
-          if (!alreadyRetried && typeof window.location?.reload === "function") {
-            window.location.reload();
-            return;
-          }
-        }
         const heading = $("bookTitleHeading");
-        if (heading) heading.textContent = "로딩 실패 (새로고침 필요)";
-        showToast(`일부 스크립트를 불러오지 못했습니다 (${missingMods.join(", ")}). 새로고침해 주세요.`, "error");
+        if (heading) heading.textContent = "로딩 실패 (재실행 필요)";
+        showToast(`일부 스크립트를 불러오지 못했습니다 (${missingMods.join(", ")}). 앱을 다시 실행해 주세요.`, "error");
         return;
       }
-      try {
-        if (typeof sessionStorage !== "undefined") sessionStorage.removeItem("bw_init_reload_once");
-      } catch (_err) {}
 
       setupResponsiveSidebars();
       BW.tree.bindTreeEvents();
@@ -1276,24 +1438,8 @@
       bindGlobalUi();
 
       await BW.api.waitForBridge();
-      let boot = await BW.api.callApi("get_bootstrap");
-      if ((!boot || !boot.ok) && boot?.network_error && BW.platform === "web") {
-        const cachedBoot = await BW.offline?.getSnapshot?.("bootstrap");
-        if (cachedBoot && cachedBoot.ok) {
-          boot = cachedBoot;
-          showToast("오프라인 모드로 열렸습니다 (연결 복구 시 자동 동기화).", "info");
-        }
-      } else if (boot && boot.ok && BW.platform === "web") {
-        Promise.resolve(BW.offline?.saveSnapshot?.("bootstrap", boot)).catch(() => {});
-      }
-      if (!boot || !boot.ok) {
-        const heading = $("bookTitleHeading");
-        if (heading) heading.textContent = "연결 오류";
-      }
-      await applyBootstrapPayload(boot);
-      if (boot && boot.ok) {
-        setTimeout(() => runBackgroundStartupChecks(boot), 400);
-      }
+      const boot = await BW.api.callApi("get_bootstrap");
+      await handleBootstrapResult(boot);
     } catch (err) {
       console.error("BookWorkshop init failed:", err);
       const heading = $("bookTitleHeading");
@@ -1349,6 +1495,7 @@
 
   BW.app = {
     applyBootstrapPayload,
+    runBackgroundStartupChecks,
     switchView,
     closeMobileOverlays,
     setMobileKeyboardOpen,
@@ -1357,7 +1504,7 @@
     loadRemoteBooks: () => _loadRemoteBooks(),
     reloadFromBackend: async () => {
       const boot = await BW.api.callApi("get_bootstrap");
-      await applyBootstrapPayload(boot);
+      await handleBootstrapResult(boot);
     },
   };
 

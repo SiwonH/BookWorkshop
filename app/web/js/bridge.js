@@ -1,4 +1,4 @@
-/* BookWorkshop Lite — PyWebView js_api Bridge & Shared Utilities */
+/* BookWorkshop Lite — Native IPC Bridge & Shared Utilities (PC PyWebView / Android Chaquopy) */
 "use strict";
 
 (function () {
@@ -8,6 +8,9 @@
     hasBook: false,
     bookDir: "",
     book: null,
+    remoteMode: false,
+    serverUrl: "",
+    serverVersion: "",
     appState: { theme: "light", palette: "pink", recent_books: [], tsa_enabled: true },
     editorPrefs: null,
     textTransforms: null,
@@ -103,40 +106,12 @@
 
   const androidPending = new Map();
   let androidSeq = 0;
-  const androidShellPending = new Map();
-  let androidShellSeq = 0;
 
   function isAndroidHost() {
     return Boolean(
       window.BookWorkshopAndroid &&
       typeof window.BookWorkshopAndroid.invoke === "function"
     );
-  }
-
-  function isAndroidShell() {
-    return Boolean(
-      window.BookWorkshopAndroidShell &&
-      typeof window.BookWorkshopAndroidShell.setServerConfig === "function"
-    );
-  }
-
-  function isDesktopShell() {
-    return Boolean(
-      window.pywebview &&
-      window.pywebview.api &&
-      typeof window.pywebview.api.switch_to_local_mode === "function"
-    );
-  }
-
-  function isWebServerHost() {
-    if (isAndroidHost()) return false;
-    const loc = typeof window.location === "object" ? window.location : null;
-    if (!loc || (loc.protocol !== "http:" && loc.protocol !== "https:")) return false;
-    if (loc.hostname === "appassets.androidplatform.net") return false;
-    if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.get_bootstrap === "function") {
-      return false;
-    }
-    return true;
   }
 
   let memClientId = "";
@@ -163,225 +138,13 @@
   }
 
   function getDeviceLabel() {
-    if (isAndroidHost() || isAndroidShell()) return "Android 앱";
-    if (isDesktopShell()) return "PC 앱 (Windows)";
-    const ua = String((typeof navigator !== "undefined" && navigator.userAgent) || "").toLowerCase();
-    if (ua.includes("android")) return "Android 브라우저";
-    if (ua.includes("iphone") || ua.includes("ipad") || ua.includes("ipod")) return "iOS 브라우저";
-    if (ua.includes("windows")) return "Windows 브라우저";
-    if (ua.includes("macintosh") || ua.includes("mac os")) return "macOS 브라우저";
-    return "웹 브라우저";
+    return isAndroidHost() ? "Android 앱" : "PC 앱 (Windows)";
   }
 
   BW.device = {
     getId: getDeviceId,
     getLabel: getDeviceLabel,
   };
-
-  BW.shell = {
-    isAndroidShell,
-    isDesktopShell,
-    async getInfo() {
-      if (isAndroidShell()) {
-        try {
-          const raw = window.BookWorkshopAndroidShell.getShellInfo();
-          const parsed = JSON.parse(String(raw || "{}"));
-          return { ok: true, kind: "android", ...parsed };
-        } catch (_err) {
-          return { ok: true, kind: "android", client_mode: isWebServerHost() ? "server" : "local", server_url: "" };
-        }
-      }
-      if (isDesktopShell()) {
-        try {
-          const info = await window.pywebview.api.get_shell_info();
-          return { ok: true, kind: "desktop", ...(info || {}) };
-        } catch (_err) {
-          return { ok: true, kind: "desktop", client_mode: "server", server_url: "" };
-        }
-      }
-      if (isAndroidHost()) {
-        return {
-          ok: true,
-          kind: "android",
-          client_mode: "local",
-          server_url: BW.state.appState?.server_url || "",
-        };
-      }
-      if (!isWebServerHost()) {
-        return {
-          ok: true,
-          kind: "desktop",
-          client_mode: "local",
-          server_url: BW.state.appState?.server_url || "",
-        };
-      }
-      return {
-        ok: true,
-        kind: "browser",
-        client_mode: isWebServerHost() ? "server" : "local",
-        server_url: "",
-      };
-    },
-    async setServerConfig(mode, url = "") {
-      if (isAndroidShell()) {
-        try {
-          return { ok: Boolean(window.BookWorkshopAndroidShell.setServerConfig(String(mode || "local"), String(url || ""))) };
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err) };
-        }
-      }
-      if (isDesktopShell()) {
-        try {
-          if (String(mode) === "local") {
-            return await window.pywebview.api.switch_to_local_mode();
-          }
-          return await window.pywebview.api.set_server_url(String(url || ""));
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err) };
-        }
-      }
-      return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
-    },
-    async switchToLocalMode(pullGdrive = false) {
-      const wantPull = Boolean(pullGdrive);
-      if (isAndroidShell()) {
-        try {
-          if (wantPull && typeof window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull === "function") {
-            return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull()) };
-          }
-          return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalMode()) };
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err) };
-        }
-      }
-      if (isDesktopShell()) {
-        if (wantPull) {
-          try {
-            return await window.pywebview.api.switch_to_local_mode(true);
-          } catch (_err) {
-            try {
-              return await window.pywebview.api.switch_to_local_mode();
-            } catch (err2) {
-              return { ok: false, error: err2 && err2.message ? err2.message : String(err2) };
-            }
-          }
-        }
-        try {
-          return await window.pywebview.api.switch_to_local_mode();
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err) };
-        }
-      }
-      return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
-    },
-    async openExternalUrl(url) {
-      const target = String(url || "").trim();
-      if (!target) return { ok: false, error: "열 수 있는 URL이 없습니다." };
-      if (isDesktopShell() && typeof window.pywebview.api.open_external_url === "function") {
-        try {
-          return await window.pywebview.api.open_external_url(target);
-        } catch (_err) {
-          // Fall through to window.open below
-        }
-      }
-      if (typeof window.open === "function") {
-        window.open(target, "_blank", "noopener");
-        return { ok: true };
-      }
-      return { ok: false, error: "외부 브라우저를 열 수 없습니다. 링크를 복사해 직접 열어 주세요." };
-    },
-    hasShellUpdater() {
-      return Boolean(
-        (isDesktopShell() &&
-          typeof window.pywebview.api.check_shell_update === "function" &&
-          typeof window.pywebview.api.install_shell_update === "function") ||
-        (isAndroidShell() &&
-          typeof window.BookWorkshopAndroidShell.checkShellUpdateAsync === "function" &&
-          typeof window.BookWorkshopAndroidShell.installShellUpdateAsync === "function")
-      );
-    },
-    async checkShellUpdate(repo = "") {
-      if (isDesktopShell() && typeof window.pywebview.api.check_shell_update === "function") {
-        try {
-          return await window.pywebview.api.check_shell_update(String(repo || ""));
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err) };
-        }
-      }
-      if (isAndroidShell() && typeof window.BookWorkshopAndroidShell.checkShellUpdateAsync === "function") {
-        return invokeAndroidShellAsync("checkShellUpdateAsync", String(repo || ""), 60000);
-      }
-      return { ok: false, error: "네이티브 셸 업데이터를 지원하지 않습니다." };
-    },
-    async installShellUpdate(repo = "", apkUrl = "") {
-      if (isDesktopShell() && typeof window.pywebview.api.install_shell_update === "function") {
-        try {
-          return await window.pywebview.api.install_shell_update(String(repo || ""));
-        } catch (err) {
-          return { ok: false, error: err && err.message ? err.message : String(err) };
-        }
-      }
-      if (isAndroidShell() && typeof window.BookWorkshopAndroidShell.installShellUpdateAsync === "function") {
-        return invokeAndroidShellAsync("installShellUpdateAsync", String(apkUrl || ""), 210000);
-      }
-      return { ok: false, error: "네이티브 셸 업데이터를 지원하지 않습니다." };
-    },
-  };
-
-  function triggerBrowserDownload(url, filename = "") {
-    try {
-      if (typeof document === "undefined" || !url) return false;
-      const a = document.createElement("a");
-      a.href = String(url);
-      if (filename) a.download = String(filename);
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        try { a.remove(); } catch (_err) {}
-      }, 200);
-      return true;
-    } catch (_err) {
-      return false;
-    }
-  }
-
-  async function invokeWebServerApi(method, args) {
-    if (typeof fetch !== "function") {
-      return { ok: false, network_error: true, error: "fetch API를 사용할 수 없는 환경입니다." };
-    }
-    try {
-      const resp = await fetch("/api/call", {
-        method: "POST",
-        credentials: "same-origin",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ method: String(method), args: Array.isArray(args) ? args : [] }),
-      });
-      if (resp.status === 401) {
-        try {
-          if (window.location && typeof window.location.replace === "function") {
-            window.location.replace("/login");
-          }
-        } catch (_err) {}
-        return { ok: false, auth_required: true, error: "로그인이 필요합니다." };
-      }
-      const parsed = await resp.json().catch(() => null);
-      if (!parsed || typeof parsed !== "object") {
-        return { ok: false, error: `서버 응답 오류 (HTTP ${resp.status})` };
-      }
-      if (method === "open_path_in_explorer" && parsed.ok && parsed.download_url) {
-        triggerBrowserDownload(parsed.download_url, parsed.filename || "");
-      }
-      return parsed;
-    } catch (_err) {
-      return {
-        ok: false,
-        network_error: true,
-        error: "서버에 연결할 수 없습니다 (오프라인 상태).",
-      };
-    }
-  }
 
   function decodeBase64Utf8(b64) {
     const bin = atob(String(b64 || ""));
@@ -423,38 +186,6 @@
     "install_app_update",
   ]);
 
-  function invokeAndroidShellAsync(fnName, arg, timeoutMs) {
-    return new Promise((resolve) => {
-      const reqId = `shell_${++androidShellSeq}`;
-      const timer = setTimeout(() => {
-        if (!androidShellPending.has(reqId)) return;
-        androidShellPending.delete(reqId);
-        resolve({ ok: false, error: `셸 요청 시간이 초과되었습니다: ${fnName}` });
-      }, timeoutMs || 60000);
-      androidShellPending.set(reqId, { resolve, timer });
-      try {
-        window.BookWorkshopAndroidShell[fnName](reqId, String(arg || ""));
-      } catch (err) {
-        androidShellPending.delete(reqId);
-        clearTimeout(timer);
-        resolve({ ok: false, error: err && err.message ? err.message : String(err) });
-      }
-    });
-  }
-
-  function resolveAndroidShellRequest(reqId, rawJson) {
-    const entry = androidShellPending.get(reqId);
-    if (!entry) return;
-    androidShellPending.delete(reqId);
-    clearTimeout(entry.timer);
-    try {
-      const parsed = JSON.parse(String(rawJson || "{}"));
-      entry.resolve(parsed && typeof parsed === "object" ? parsed : { ok: true, value: parsed });
-    } catch (err) {
-      entry.resolve({ ok: false, error: `응답 파싱 오류: ${err && err.message ? err.message : err}` });
-    }
-  }
-
   function invokeAndroidApi(method, args) {
     return new Promise((resolve) => {
       const reqId = `req_${++androidSeq}`;
@@ -475,34 +206,9 @@
     });
   }
 
-  BW.platform = isAndroidHost() ? "android" : (isWebServerHost() ? "web" : "desktop");
+  BW.platform = isAndroidHost() ? "android" : "desktop";
   if (isAndroidHost() && typeof document !== "undefined" && document.body && document.body.classList) {
     document.body.classList.add("platform-android");
-  } else if (BW.platform === "web" && typeof document !== "undefined" && document.body && document.body.classList) {
-    document.body.classList.add("platform-web");
-    if (isAndroidShell()) {
-      document.body.classList.add("platform-android", "platform-android-shell");
-    }
-  }
-  if (BW.platform === "web" && typeof window.addEventListener === "function" && typeof navigator !== "undefined" && navigator.serviceWorker && typeof navigator.serviceWorker.register === "function") {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("sw.js").catch(() => {});
-    });
-  }
-  if (typeof window.addEventListener === "function") {
-    window.addEventListener("pywebviewready", () => {
-      try {
-        BW.backup?.refreshServerConnectionUi?.();
-        if (
-          BW.platform === "web" &&
-          BW.state.appState?.auto_check_updates &&
-          BW.state.appState?.github_repo &&
-          BW.shell?.hasShellUpdater?.()
-        ) {
-          BW.backup?.checkForUpdates?.(true);
-        }
-      } catch (_err) {}
-    });
   }
   BW._onAndroidResult = (reqId, jsonStr) => resolveAndroidRequest(reqId, jsonStr);
   BW._onAndroidImeChanged = (isOpen) => {
@@ -515,22 +221,14 @@
   BW.android = {
     hideKeyboard() {
       try {
-        if (window.BookWorkshopAndroid?.hideKeyboard) {
-          window.BookWorkshopAndroid.hideKeyboard();
-        } else {
-          window.BookWorkshopAndroidShell?.hideKeyboard?.();
-        }
+        window.BookWorkshopAndroid?.hideKeyboard?.();
       } catch (_err) {
         // Ignore on desktop or older WebViews
       }
     },
     setSystemBarColor(hex, isDark) {
       try {
-        if (window.BookWorkshopAndroid?.setSystemBarColor) {
-          window.BookWorkshopAndroid.setSystemBarColor(String(hex || ""), Boolean(isDark));
-        } else {
-          window.BookWorkshopAndroidShell?.setSystemBarColor?.(String(hex || ""), Boolean(isDark));
-        }
+        window.BookWorkshopAndroid?.setSystemBarColor?.(String(hex || ""), Boolean(isDark));
       } catch (_err) {
         // Ignore on desktop or older WebViews
       }
@@ -548,26 +246,10 @@
       }
     }
   };
-  BW._onAndroidShellResultBase64 = (reqId, b64) => {
-    try {
-      resolveAndroidShellRequest(reqId, decodeBase64Utf8(b64));
-    } catch (err) {
-      const entry = androidShellPending.get(reqId);
-      if (entry) {
-        androidShellPending.delete(reqId);
-        clearTimeout(entry.timer);
-        entry.resolve({ ok: false, error: `Base64 디코딩 오류: ${err && err.message ? err.message : err}` });
-      }
-    }
-  };
 
   function isBridgeReady() {
     if (isAndroidHost()) {
       BW.platform = "android";
-      return true;
-    }
-    if (isWebServerHost()) {
-      BW.platform = "web";
       return true;
     }
     return Boolean(
@@ -584,13 +266,6 @@
         document.body.classList.add("platform-android");
       }
       return Promise.resolve({ __android: true });
-    }
-    if (isWebServerHost()) {
-      BW.platform = "web";
-      if (typeof document !== "undefined" && document.body && document.body.classList) {
-        document.body.classList.add("platform-web");
-      }
-      return Promise.resolve({ __web: true });
     }
     if (isBridgeReady()) {
       return Promise.resolve(window.pywebview.api);
@@ -641,16 +316,9 @@
         BW.platform = "android";
         return await invokeAndroidApi(method, args);
       }
-      if (isWebServerHost()) {
-        BW.platform = "web";
-        return await invokeWebServerApi(method, args);
-      }
       const api = isBridgeReady() ? window.pywebview.api : await waitForBridge();
       if (api && api.__android) {
         return await invokeAndroidApi(method, args);
-      }
-      if (api && api.__web) {
-        return await invokeWebServerApi(method, args);
       }
       if (!api || typeof api[method] !== "function") {
         return { ok: false, error: `백엔드 메서드를 찾을 수 없습니다: ${method}` };
@@ -770,7 +438,7 @@
     if (titleEl) titleEl.textContent = opts.title || "확인";
     if (msgEl) {
       msgEl.textContent = opts.message || "";
-      msgEl.classList.remove("hidden");
+      msgEl.classList.toggle("hidden", !opts.message);
     }
     if (input) input.classList.add("hidden");
     if (confirmBtn) {

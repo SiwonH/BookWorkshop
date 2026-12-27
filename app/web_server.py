@@ -1,4 +1,4 @@
-"""Zero-dependency HTTP/PWA server mode for BookWorkshop (gzip, cache-busting, auth, downloads)."""
+"""Zero-dependency headless DB/API-only HTTP server for BookWorkshop (gzip, auth, downloads)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import argparse
 import gzip
 import hashlib
 import hmac
-import html
 import inspect
 import json
 import mimetypes
@@ -38,25 +37,6 @@ LOGIN_RATE_LIMIT_WINDOW_SEC = 300.0
 _ALLOWED_DOWNLOAD_EXTS = frozenset({
     ".zip", ".docx", ".epub", ".txt", ".md", ".html", ".htm", ".tsr", ".tsq", ".json", ".pdf",
 })
-_ASSET_HREF_RE = re.compile(r'(href=")(styles/[^"?]+)(")')
-_ASSET_SRC_RE = re.compile(r'(src=")(js/[^"?]+)(")')
-_BUNDLE_CSS_TAG_RE = re.compile(r'<link\s+rel="stylesheet"\s+href="(styles/[^"?]+\.css)">')
-_BUNDLE_JS_TAG_RE = re.compile(r'<script[^>]+src="(js/[^"?]+\.js)"></script>')
-
-
-def compute_web_asset_version(web_dir: Path) -> str:
-    """Compute a deterministic 10-char SHA-256 tag covering all static web assets."""
-    root = Path(web_dir).resolve()
-    h = hashlib.sha256()
-    if root.is_dir():
-        files = sorted(p for p in root.rglob("*") if p.is_file())
-        for fpath in files:
-            rel = fpath.relative_to(root).as_posix()
-            h.update(rel.encode("utf-8"))
-            h.update(b"\x00")
-            h.update(fpath.read_bytes())
-            h.update(b"\x00")
-    return h.hexdigest()[:10]
 
 
 def _hash_password(password: str, salt_hex: str) -> str:
@@ -207,152 +187,6 @@ class ServerAuthManager:
         return hmac.compare_digest(sig, expected)
 
 
-def _render_login_html(error_msg: str = "") -> bytes:
-    err_html = (
-        f'<div class="err">{html.escape(error_msg)}</div>'
-        if error_msg
-        else '<div class="err hidden" id="loginErr"></div>'
-    )
-    page = f"""<!doctype html>
-<html lang="ko">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#FAF6F7">
-  <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <title>BookWorkshop 로그인</title>
-  <style>
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      background: #FAF6F7;
-      color: #2c2225;
-      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", sans-serif;
-    }}
-    .card {{
-      width: 100%;
-      max-width: 380px;
-      background: #ffffff;
-      border: 1px solid #e7d8dd;
-      border-radius: 18px;
-      padding: 28px 24px;
-      box-shadow: 0 12px 32px rgba(44, 34, 37, 0.08);
-    }}
-    .brand {{
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      margin-bottom: 18px;
-    }}
-    .logo {{
-      width: 36px;
-      height: 36px;
-      border-radius: 10px;
-      background: #e06c88;
-      color: #fff;
-      font-family: Georgia, serif;
-      font-weight: 700;
-      font-size: 20px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-    }}
-    h1 {{ margin: 0; font-size: 19px; }}
-    p {{ margin: 6px 0 18px; font-size: 13.5px; color: #6c5960; line-height: 1.5; }}
-    input {{
-      width: 100%;
-      padding: 12px 14px;
-      border-radius: 10px;
-      border: 1px solid #d9c5cb;
-      font-size: 15px;
-      outline: none;
-    }}
-    input:focus {{ border-color: #e06c88; box-shadow: 0 0 0 3px rgba(224,108,136,0.16); }}
-    button {{
-      width: 100%;
-      margin-top: 12px;
-      padding: 12px 16px;
-      border: none;
-      border-radius: 10px;
-      background: #e06c88;
-      color: #fff;
-      font-size: 15px;
-      font-weight: 700;
-      cursor: pointer;
-    }}
-    button:disabled {{ opacity: 0.65; cursor: default; }}
-    .err {{
-      margin-top: 12px;
-      padding: 10px 12px;
-      border-radius: 9px;
-      background: rgba(220,38,38,0.08);
-      border: 1px solid rgba(220,38,38,0.35);
-      color: #b91c1c;
-      font-size: 13px;
-    }}
-    .hidden {{ display: none; }}
-  </style>
-</head>
-<body>
-  <form class="card" id="loginForm">
-    <div class="brand">
-      <div class="logo">B</div>
-      <h1>BookWorkshop</h1>
-    </div>
-    <p>원고 보호를 위해 서버 비밀번호를 입력해 주세요.</p>
-    <input id="pwInput" type="password" autocomplete="current-password" placeholder="비밀번호" required autofocus>
-    <button id="submitBtn" type="submit">집필실 열기</button>
-    {err_html}
-  </form>
-  <script>
-    (function () {{
-      var form = document.getElementById("loginForm");
-      var input = document.getElementById("pwInput");
-      var btn = document.getElementById("submitBtn");
-      var errBox = document.getElementById("loginErr");
-      function showErr(msg) {{
-        if (!errBox) return;
-        errBox.textContent = msg;
-        errBox.classList.remove("hidden");
-      }}
-      form.addEventListener("submit", async function (e) {{
-        e.preventDefault();
-        btn.disabled = true;
-        if (errBox) errBox.classList.add("hidden");
-        try {{
-          var resp = await fetch("/api/auth/login", {{
-            method: "POST",
-            credentials: "same-origin",
-            cache: "no-store",
-            headers: {{ "Content-Type": "application/json" }},
-            body: JSON.stringify({{ password: input.value }}),
-          }});
-          var data = await resp.json().catch(function () {{ return {{}}; }});
-          if (!resp.ok || !data.ok) {{
-            showErr(data.error || "비밀번호가 올바르지 않습니다.");
-            btn.disabled = false;
-            input.select();
-            return;
-          }}
-          window.location.replace("/");
-        }} catch (_err) {{
-          showErr("서버와 통신하지 못했습니다.");
-          btn.disabled = false;
-        }}
-      }});
-    }})();
-  </script>
-</body>
-</html>
-"""
-    return page.encode("utf-8")
-
-
 class _BookWorkshopHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -370,7 +204,7 @@ class _BookWorkshopHTTPServer(ThreadingHTTPServer):
 
 
 class BookWorkshopWebServer:
-    """Embedded stdlib ThreadingHTTPServer wrapping WorkshopAPI + PWA static assets."""
+    """Embedded stdlib ThreadingHTTPServer exposing WorkshopAPI as a headless JSON/DB API."""
 
     def __init__(
         self,
@@ -383,20 +217,19 @@ class BookWorkshopWebServer:
         secure_cookie: bool = False,
         web_dir: Path | None = None,
     ) -> None:
+        _ = web_dir  # Accepted for backward compatibility; API-only server serves no web assets.
         self.host = str(host or "127.0.0.1")
         self.port = int(port)
         self.global_dir = (global_dir or default_global_dir()).resolve()
         self.books_dir = (books_dir or default_books_dir()).resolve()
-        self.web_dir = (web_dir or (Path(__file__).resolve().parent / "web")).resolve()
         self.secure_cookie = bool(secure_cookie)
-        self.asset_version = compute_web_asset_version(self.web_dir)
-        self._bundled_css, self._bundled_js = self._build_asset_bundles()
 
         self.auth = ServerAuthManager(self.global_dir, password=password)
         self.api = WorkshopAPI(
             global_dir=self.global_dir,
             books_dir=self.books_dir,
             app_mode="server",
+            force_local=True,
         )
         self.proxy = JsApiProxy(self.api)
         self.exposed: dict[str, Callable[..., Any]] = {
@@ -408,33 +241,6 @@ class BookWorkshopWebServer:
         self._stopped = False
         self._stop_lock = threading.Lock()
         self._server_thread: threading.Thread | None = None
-
-    def _build_asset_bundles(self) -> tuple[bytes, bytes]:
-        index_file = self.web_dir / "index.html"
-        if not index_file.is_file():
-            return b"", b""
-        html_text = index_file.read_text(encoding="utf-8")
-        css_chunks: list[str] = []
-        for rel in _BUNDLE_CSS_TAG_RE.findall(html_text):
-            target = (self.web_dir / rel).resolve()
-            try:
-                target.relative_to(self.web_dir)
-            except ValueError:
-                continue
-            if target.is_file():
-                css_chunks.append(target.read_text(encoding="utf-8"))
-        js_chunks: list[str] = []
-        for rel in _BUNDLE_JS_TAG_RE.findall(html_text):
-            target = (self.web_dir / rel).resolve()
-            try:
-                target.relative_to(self.web_dir)
-            except ValueError:
-                continue
-            if target.is_file():
-                js_chunks.append(target.read_text(encoding="utf-8"))
-        css_bytes = "\n\n".join(css_chunks).encode("utf-8") if css_chunks else b""
-        js_bytes = ";\n\n".join(js_chunks).encode("utf-8") if js_chunks else b""
-        return css_bytes, js_bytes
 
     @property
     def server_address(self) -> tuple[str, int]:
@@ -487,7 +293,6 @@ class BookWorkshopWebServer:
                 cache_control: str = "no-store",
                 extra_headers: dict[str, str] | None = None,
                 compressible: bool = True,
-                omit_content_length: bool = False,
             ) -> None:
                 payload = body
                 use_gzip = compressible and len(body) >= 256 and self._wants_gzip()
@@ -501,10 +306,7 @@ class BookWorkshopWebServer:
                 if use_gzip:
                     self.send_header("Content-Encoding", "gzip")
                     self.send_header("Vary", "Accept-Encoding")
-                if omit_content_length:
-                    self.send_header("Transfer-Encoding", "chunked")
-                else:
-                    self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Content-Length", str(len(payload)))
                 if extra_headers:
                     for k, v in extra_headers.items():
                         self.send_header(k, v)
@@ -516,13 +318,7 @@ class BookWorkshopWebServer:
                     self.close_connection = True
                     self.send_header("Connection", "close")
                 self.end_headers()
-                if omit_content_length:
-                    for offset in range(0, len(payload), 8192):
-                        chunk = payload[offset : offset + 8192]
-                        self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
-                    self.wfile.write(b"0\r\n\r\n")
-                    self.wfile.flush()
-                elif payload:
+                if payload:
                     self.wfile.write(payload)
                     self.wfile.flush()
 
@@ -577,109 +373,6 @@ class BookWorkshopWebServer:
                 if not isinstance(parsed, dict):
                     raise ValueError("JSON 객체 형식이 필요합니다.")
                 return parsed
-
-            def _serve_index_html(self) -> None:
-                index_file = owner.web_dir / "index.html"
-                if not index_file.is_file():
-                    self._send_bytes(404, b"index.html not found", "text/plain; charset=utf-8")
-                    return
-                text = index_file.read_text(encoding="utf-8")
-                ver = owner.asset_version
-                if owner._bundled_css:
-                    css_placed = False
-
-                    def _replace_css(_m: re.Match[str]) -> str:
-                        nonlocal css_placed
-                        if css_placed:
-                            return ""
-                        css_placed = True
-                        return f'<link rel="stylesheet" href="styles/app.bundle.css?v={ver}">'
-
-                    text = _BUNDLE_CSS_TAG_RE.sub(_replace_css, text)
-                if owner._bundled_js:
-                    js_placed = False
-
-                    def _replace_js(_m: re.Match[str]) -> str:
-                        nonlocal js_placed
-                        if js_placed:
-                            return ""
-                        js_placed = True
-                        return f'<script defer src="js/app.bundle.js?v={ver}"></script>'
-
-                    text = _BUNDLE_JS_TAG_RE.sub(_replace_js, text)
-                text = _ASSET_HREF_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={ver}{m.group(3)}", text)
-                text = _ASSET_SRC_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={ver}{m.group(3)}", text)
-                raw = text.encode("utf-8")
-                use_gz = self._wants_gzip()
-                self._send_bytes(
-                    200,
-                    raw,
-                    "text/html; charset=utf-8",
-                    cache_control="no-cache, must-revalidate",
-                    compressible=True,
-                    omit_content_length=not use_gz,
-                )
-
-            def _serve_static(self, rel_path: str, query_params: dict[str, list[str]]) -> None:
-                clean_rel = rel_path.lstrip("/")
-                if not clean_rel or "\x00" in clean_rel or ".." in clean_rel.split("/"):
-                    self._send_bytes(403, b"Forbidden", "text/plain; charset=utf-8")
-                    return
-                qver = (query_params.get("v") or [""])[0]
-                if clean_rel == "styles/app.bundle.css" and owner._bundled_css:
-                    cc = "public, max-age=31536000, immutable" if (qver and qver == owner.asset_version) else "no-cache, must-revalidate"
-                    self._send_bytes(200, owner._bundled_css, "text/css; charset=utf-8", cache_control=cc, compressible=True)
-                    return
-                if clean_rel == "js/app.bundle.js" and owner._bundled_js:
-                    cc = "public, max-age=31536000, immutable" if (qver and qver == owner.asset_version) else "no-cache, must-revalidate"
-                    self._send_bytes(200, owner._bundled_js, "application/javascript; charset=utf-8", cache_control=cc, compressible=True)
-                    return
-                target = (owner.web_dir / clean_rel).resolve()
-                try:
-                    target.relative_to(owner.web_dir)
-                except ValueError:
-                    self._send_bytes(403, b"Forbidden", "text/plain; charset=utf-8")
-                    return
-                if not target.is_file():
-                    self._send_bytes(404, b"Not Found", "text/plain; charset=utf-8")
-                    return
-
-                suffix = target.suffix.lower()
-                if suffix == ".js":
-                    ctype = "application/javascript; charset=utf-8"
-                elif suffix == ".css":
-                    ctype = "text/css; charset=utf-8"
-                elif suffix == ".svg":
-                    ctype = "image/svg+xml"
-                elif suffix == ".webmanifest":
-                    ctype = "application/manifest+json; charset=utf-8"
-                elif suffix == ".html":
-                    ctype = "text/html; charset=utf-8"
-                else:
-                    ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-
-                if clean_rel == "sw.js":
-                    sw_text = target.read_text(encoding="utf-8").replace("__ASSET_VER__", owner.asset_version)
-                    self._send_bytes(
-                        200,
-                        sw_text.encode("utf-8"),
-                        "application/javascript; charset=utf-8",
-                        cache_control="no-cache, must-revalidate",
-                        compressible=True,
-                    )
-                    return
-
-                if qver and qver == owner.asset_version:
-                    cc = "public, max-age=31536000, immutable"
-                else:
-                    cc = "no-cache, must-revalidate"
-                self._send_bytes(
-                    200,
-                    target.read_bytes(),
-                    ctype,
-                    cache_control=cc,
-                    compressible=suffix in (".js", ".css", ".svg", ".webmanifest", ".html", ".json"),
-                )
 
             def _serve_download(self, query_params: dict[str, list[str]]) -> None:
                 rel_raw = (query_params.get("rel") or [""])[0]
@@ -739,7 +432,7 @@ class BookWorkshopWebServer:
                             "ok": True,
                             "version": APP_VERSION,
                             "mode": "server",
-                            "asset_version": owner.asset_version,
+                            "api_only": True,
                             "auth_required": owner.auth.enabled,
                         },
                     )
@@ -756,60 +449,21 @@ class BookWorkshopWebServer:
                     )
                     return
 
-                if path == "/login":
-                    if self._is_authenticated() and not owner.auth.enabled:
-                        self.send_response(302)
-                        self.send_header("Location", "/")
-                        self.send_header("Cache-Control", "no-store")
-                        self.send_header("Content-Length", "0")
-                        if not self.close_connection:
-                            self.send_header("Connection", "keep-alive")
-                            self.send_header("Keep-Alive", "timeout=15, max=200")
-                        else:
-                            self.send_header("Connection", "close")
-                        self.end_headers()
-                        return
-                    raw_login = _render_login_html()
-                    use_gz = self._wants_gzip()
-                    self._send_bytes(
-                        200,
-                        raw_login,
-                        "text/html; charset=utf-8",
-                        cache_control="no-store",
-                        compressible=True,
-                        omit_content_length=not use_gz,
-                    )
-                    return
-
-                if path in ("/manifest.webmanifest", "/icon.svg", "/sw.js"):
-                    self._serve_static(path, query)
-                    return
-
-                if not self._is_authenticated():
-                    if path.startswith("/api/"):
-                        self._send_json(401, {"ok": False, "auth_required": True, "error": "로그인이 필요합니다."})
-                    else:
-                        self.send_response(302)
-                        self.send_header("Location", "/login")
-                        self.send_header("Cache-Control", "no-store")
-                        self.send_header("Content-Length", "0")
-                        if not self.close_connection:
-                            self.send_header("Connection", "keep-alive")
-                            self.send_header("Keep-Alive", "timeout=15, max=200")
-                        else:
-                            self.send_header("Connection", "close")
-                        self.end_headers()
-                    return
-
                 if path == "/api/download":
+                    if not self._is_authenticated():
+                        self._send_json(401, {"ok": False, "auth_required": True, "error": "로그인이 필요합니다."})
+                        return
                     self._serve_download(query)
                     return
 
-                if path in ("/", "/index.html"):
-                    self._serve_index_html()
-                    return
-
-                self._serve_static(path, query)
+                self._send_json(
+                    404,
+                    {
+                        "ok": False,
+                        "api_only": True,
+                        "error": "BookWorkshop API 전용 서버입니다. PC 또는 Android 앱으로 연결하세요.",
+                    },
+                )
 
             def do_POST(self) -> None:
                 parsed = urllib.parse.urlparse(self.path)
@@ -939,7 +593,7 @@ class BookWorkshopWebServer:
 
 
 def _parse_server_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="BookWorkshop HTTP/PWA server mode")
+    parser = argparse.ArgumentParser(description="BookWorkshop headless DB/API server")
     parser.add_argument("--server", action="store_true", help="Accepted when forwarded from app.main")
     parser.add_argument("--host", default=os.environ.get("BOOKWORKSHOP_SERVER_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("BOOKWORKSHOP_SERVER_PORT", "8090")))
@@ -978,8 +632,8 @@ def run_server(argv: list[str] | None = None) -> int:
 
     host, port = srv.start(background=False)
     print(
-        f"BookWorkshop v{APP_VERSION} server listening on http://{host}:{port} "
-        f"(assets={srv.asset_version}, auth={'on' if srv.auth.enabled else 'off'})",
+        f"BookWorkshop v{APP_VERSION} API server listening on http://{host}:{port} "
+        f"(api-only, auth={'on' if srv.auth.enabled else 'off'})",
         flush=True,
     )
     try:

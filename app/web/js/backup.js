@@ -14,7 +14,7 @@
   let activeServerAuthUrl = "";
 
   function isServerModeUi() {
-    return BW.platform === "web" || BW.state.appMode === "server";
+    return Boolean(BW.state.remoteMode);
   }
 
   function setServerLoginError(msg) {
@@ -232,23 +232,16 @@
     const summaryEl = $("updateModalSummary");
     const notesEl = $("updateModalNotes");
     const sizeTxt = formatBytes(info.asset_size);
-    const isDesktopShellTarget = info.update_target === "desktop_shell";
-    const kindTxt = isDesktopShellTarget
-      ? (info.update_type === "bundle" ? "PC 앱(서버 모드) 경량 코드 업데이트" : "PC 실행 파일 전체 업데이트")
-      : (info.update_type === "bundle"
-        ? "경량 코드 업데이트"
-        : (info.update_type === "apk" ? "안드로이드 앱(APK) 업데이트" : "실행 파일 전체 업데이트"));
+    const kindTxt = info.update_type === "bundle"
+      ? "경량 코드 업데이트"
+      : (info.update_type === "apk" ? "안드로이드 앱(APK) 업데이트" : "실행 파일 전체 업데이트");
     const metaParts = [kindTxt];
     if (sizeTxt) metaParts.push(`약 ${sizeTxt}`);
 
     if (summaryEl) {
-      const returnNote = isDesktopShellTarget
-        ? `<br><span style="font-size:12px; color:var(--green);">업데이트 후 서버 모드로 자동 복귀합니다.</span>`
-        : "";
       summaryEl.innerHTML =
         `<strong>새 버전 v${escapeHtml(info.latest_version)}</strong>이 있습니다. 지금 업데이트할까요?<br>` +
-        `<span style="font-size:12.5px; color:var(--muted);">현재 v${escapeHtml(info.current_version)} · ${escapeHtml(metaParts.join(" · "))}</span>` +
-        returnNote;
+        `<span style="font-size:12.5px; color:var(--muted);">현재 v${escapeHtml(info.current_version)} · ${escapeHtml(metaParts.join(" · "))}</span>`;
     }
     const notes = String(info.release_notes || "").trim();
     if (notesEl) {
@@ -286,21 +279,7 @@
       } catch (_err) {
         // Transient network error must not block native shell updates
       }
-      let res;
-      if (info?.update_target === "desktop_shell" || info?.update_target === "android_shell") {
-        res = await BW.shell.installShellUpdate(
-          BW.state.appState?.github_repo || "",
-          info?.apk_download_url || info?.download_url || ""
-        );
-      } else if (isServerModeUi()) {
-        setUpdateModalBusy(false);
-        return showToast(
-          "웹 브라우저에서는 서버를 직접 교체할 수 없습니다. UserLAnd 서버에서 update.sh를 실행하거나 아래 설치 파일을 이용하세요.",
-          "info"
-        );
-      } else {
-        res = await BW.api.callApi("install_app_update");
-      }
+      const res = await BW.api.callApi("install_app_update");
       if (!res || !res.ok) {
         setUpdateModalBusy(false);
         return showToast(res?.error || "업데이트 설치 실패", "error");
@@ -415,10 +394,7 @@
     const line = $("updateStatusLine");
     const installBtn = $("installUpdateBtn");
     if (!silent && line) line.textContent = "GitHub Releases에서 최신 버전을 확인하는 중…";
-    const useShell = isServerModeUi() && Boolean(BW.shell?.hasShellUpdater?.());
-    const res = useShell
-      ? await BW.shell.checkShellUpdate(BW.state.appState?.github_repo || "")
-      : await BW.api.callApi("check_app_update");
+    const res = await BW.api.callApi("check_app_update");
     if (!res || !res.ok) {
       if (!silent && line) line.innerHTML = `<span style="color:var(--danger);">${escapeHtml(res?.error || "확인 실패")}</span>`;
       return res;
@@ -434,10 +410,7 @@
       const sizeTxt = formatBytes(res.asset_size);
       const sizeBadge = sizeTxt ? ` · ${escapeHtml(sizeTxt)}` : "";
       if (line) {
-        const targetPrefix = res.update_target === "desktop_shell"
-          ? "PC 앱 새 버전"
-          : (res.update_target === "android_shell" ? "안드로이드 앱 새 버전" : "새 버전");
-        line.innerHTML = `<span style="color:var(--green); font-weight:700;">${targetPrefix} v${escapeHtml(res.latest_version)} 출시됨</span> (현재 v${escapeHtml(res.current_version)}${sizeBadge})`;
+        line.innerHTML = `<span style="color:var(--green); font-weight:700;">새 버전 v${escapeHtml(res.latest_version)} 출시됨</span> (현재 v${escapeHtml(res.current_version)}${sizeBadge})`;
       }
       if (!silent || promptedVersion !== res.latest_version) {
         promptedVersion = String(res.latest_version || "");
@@ -447,13 +420,7 @@
       latestUpdateInfo = null;
       installBtn?.classList.add("hidden");
       if (!silent && line) {
-        if (res.update_target === "desktop_shell") {
-          line.innerHTML = `<span style="color:var(--green);">최신 PC 앱(v${escapeHtml(res.current_version)})을 사용 중입니다.</span>`;
-        } else if (res.update_target === "android_shell") {
-          line.innerHTML = `<span style="color:var(--green);">최신 안드로이드 앱(v${escapeHtml(res.current_version)} · APK #${escapeHtml(String(res.android_version_code || ""))})을 사용 중입니다.</span>`;
-        } else {
-          line.innerHTML = `<span style="color:var(--green);">최신 버전(v${escapeHtml(res.current_version)})을 사용 중입니다.</span>`;
-        }
+        line.innerHTML = `<span style="color:var(--green);">최신 버전(v${escapeHtml(res.current_version)})을 사용 중입니다.</span>`;
       }
     }
     return res;
@@ -462,35 +429,18 @@
   async function refreshServerConnectionUi() {
     const statusLine = $("serverConnStatusLine");
     const controlsWrap = $("serverConnControlsWrap");
-    const browserNote = $("serverConnBrowserNote");
     const urlInput = $("serverUrlInput");
     const switchLocalBtn = $("switchLocalModeBtn");
     if (!statusLine) return;
 
-    const shellInfo = BW.shell ? await BW.shell.getInfo() : { kind: "browser", client_mode: "local", server_url: "" };
-    const isRemoteMode = BW.platform === "web" || BW.state.appMode === "server";
-
-    if (shellInfo.kind === "browser") {
-      statusLine.textContent = "현재 모드: 웹 브라우저 직접 접속 (단일 journal.db)";
-      controlsWrap?.classList.add("hidden");
-      browserNote?.classList.remove("hidden");
-      return;
-    }
-
     controlsWrap?.classList.remove("hidden");
-    browserNote?.classList.add("hidden");
-    const currentUrl = String(shellInfo.server_url || BW.state.appState?.server_url || "").trim();
+    const currentUrl = String(BW.state.serverUrl || BW.state.appState?.server_url || "").trim();
     if (urlInput && currentUrl && !urlInput.value) {
       urlInput.value = currentUrl;
     }
-    if (isRemoteMode) {
-      let shellBadge = "";
-      if (shellInfo.kind === "desktop" && shellInfo.app_version) {
-        shellBadge = ` · PC 앱 v${escapeHtml(String(shellInfo.app_version))}`;
-      } else if (shellInfo.kind === "android" && shellInfo.android_version_code) {
-        shellBadge = ` · Android APK #${escapeHtml(String(shellInfo.android_version_code))}`;
-      }
-      statusLine.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 내 서버 모드 연결됨</span> · <code>${escapeHtml(currentUrl || (window.location?.origin || ""))}</code>${shellBadge}`;
+    if (BW.state.remoteMode) {
+      const srvVer = BW.state.serverVersion ? ` (서버 v${escapeHtml(BW.state.serverVersion)})` : "";
+      statusLine.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 내 서버 연결됨</span> · <code>${escapeHtml(currentUrl)}</code>${srvVer}`;
       switchLocalBtn?.classList.remove("hidden");
     } else {
       statusLine.textContent = "현재 모드: 로컬 단독 모드 (기기 내부 journal.db)";
@@ -552,7 +502,7 @@
     $("serverGdriveCancelBtn")?.addEventListener("click", () => $("serverGdriveLoginModal")?.classList.add("hidden"));
     $("serverGdriveOpenBtn")?.addEventListener("click", async () => {
       if (!activeServerAuthUrl) return;
-      const r = await BW.shell?.openExternalUrl?.(activeServerAuthUrl);
+      const r = await BW.api.callApi("open_external_url", activeServerAuthUrl);
       if (r && !r.ok) showToast(r.error || "링크를 복사해 브라우저에서 열어 주세요.", "info");
     });
     $("serverGdriveCopyUrlBtn")?.addEventListener("click", async () => {
@@ -814,22 +764,6 @@
       const out = $("serverConnTestResult");
       if (!rawUrl) return showToast("서버 주소를 입력하세요.", "error");
       if (out) out.textContent = "연결 확인 중…";
-      if (BW.platform === "web" || BW.state.appMode === "server") {
-        try {
-          const clean = rawUrl.replace(/\/+$/, "");
-          const t0 = Date.now();
-          const resp = await fetch(`${clean}/api/health`, { cache: "no-store" });
-          const data = await resp.json();
-          const ms = Date.now() - t0;
-          if (!data || !data.ok || data.mode !== "server") {
-            throw new Error("BookWorkshop 서버 응답이 올바르지 않습니다.");
-          }
-          if (out) out.innerHTML = `<span style="color:var(--green); font-weight:700;">✓ 연결 성공</span> (v${escapeHtml(data.version || "")}, ${ms}ms)`;
-        } catch (err) {
-          if (out) out.innerHTML = `<span style="color:var(--danger);">✗ 연결 실패: ${escapeHtml(err && err.message ? err.message : err)}</span>`;
-        }
-        return;
-      }
       const res = await BW.api.callApi("test_server_connection", rawUrl);
       if (!res || !res.ok) {
         if (out) out.innerHTML = `<span style="color:var(--danger);">✗ ${escapeHtml(res?.error || "연결 실패")}</span>`;
@@ -844,32 +778,23 @@
     $("connectServerModeBtn")?.addEventListener("click", async () => {
       const rawUrl = $("serverUrlInput")?.value.trim() || "";
       if (!rawUrl) return showToast("서버 주소를 입력하세요.", "error");
-      if (BW.editor?.flushCurrent) await BW.editor.flushCurrent();
-      const shellInfo = BW.shell ? await BW.shell.getInfo() : { kind: "browser" };
-      if (shellInfo.kind === "android" || (shellInfo.kind === "desktop" && (BW.platform === "web" || BW.state.appMode === "server"))) {
-        const sr = await BW.shell.setServerConfig("server", rawUrl);
-        if (!sr || !sr.ok) return showToast(sr?.error || "서버 모드 전환 실패", "error");
-        showToast(sr.message || "서버 모드로 전환합니다.", "success");
-        return;
+      try {
+        if (BW.editor?.flushCurrent) await BW.editor.flushCurrent();
+      } catch (_err) {
+        // Ignore transient flush failure before switching target
       }
+      BW.editor?.stopOfflineWatch?.();
+      BW.editor?.stopEditLockTimers?.();
       const res = await BW.api.callApi("set_server_connection", "server", rawUrl);
-      if (!res || !res.ok) return showToast(res?.error || "설정 저장 실패", "error");
-      const ok = await BW.ui.confirmDialog({
-        title: "내 서버 모드로 전환",
-        message: `설정을 저장했습니다.\n${res.server_url}\n지금 앱을 다시 실행해 서버에 연결할까요?`,
-        confirmText: "지금 재실행",
-        cancelText: "나중에",
-      });
-      if (ok) {
-        const rl = await BW.api.callApi("relaunch_app");
-        if (rl?.message) showToast(rl.message, "info");
-      }
+      if (!res || !res.ok) return showToast(res?.error || "서버 연결 전환 실패", "error");
+      showToast(`내 서버(${res.server_url})로 전환합니다…`, "info");
+      await BW.app?.reloadFromBackend?.();
     });
 
     $("switchLocalModeBtn")?.addEventListener("click", async () => {
       const ok = await BW.ui.confirmDialog({
         title: "로컬 모드로 돌아가기",
-        message: "앱을 다시 실행해 기기 내부 로컬 모드로 전환할까요?",
+        message: "재시작 없이 기기 내부 로컬 모드로 바로 전환할까요?",
         confirmText: "로컬 모드로 전환",
         cancelText: "취소",
       });
@@ -879,14 +804,12 @@
       } catch (_err) {
         // Transient server error during flush must not block switching to local mode
       }
-      let sr = null;
-      try {
-        sr = await BW.shell.switchToLocalMode();
-      } catch (err) {
-        sr = { ok: false, error: err && err.message ? err.message : String(err) };
-      }
-      if (!sr || !sr.ok) return showToast(sr?.error || "로컬 모드 전환 실패", "error");
-      if (sr.message) showToast(sr.message, "info");
+      BW.editor?.stopOfflineWatch?.();
+      BW.editor?.stopEditLockTimers?.();
+      const res = await BW.api.callApi("switch_to_local_mode", false);
+      if (!res || !res.ok) return showToast(res?.error || "로컬 모드 전환 실패", "error");
+      await BW.app?.applyBootstrapPayload?.(res);
+      showToast("로컬 모드로 전환했습니다.", "success");
     });
   }
 

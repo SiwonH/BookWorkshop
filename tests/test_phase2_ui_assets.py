@@ -17,7 +17,7 @@ WEB_DIR = ROOT_DIR / "app" / "web"
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from app.main import DesktopShellBridge, JsApiProxy, WorkshopAPI
+from app.main import JsApiProxy, WorkshopAPI
 
 
 class TestPhase2UIAssets(unittest.TestCase):
@@ -60,11 +60,6 @@ class TestPhase2UIAssets(unittest.TestCase):
             for name, member in inspect.getmembers(WorkshopAPI, predicate=inspect.isfunction)
             if not name.startswith("_")
         }
-        shell_methods = {
-            name
-            for name, member in inspect.getmembers(DesktopShellBridge, predicate=inspect.isfunction)
-            if not name.startswith("_")
-        }
         called_rpc_methods: set[str] = set()
         called_pywebview_methods: set[str] = set()
         for js_path in (WEB_DIR / "js").glob("*.js"):
@@ -76,9 +71,9 @@ class TestPhase2UIAssets(unittest.TestCase):
 
         self.assertTrue(called_rpc_methods, "Expected JS to call WorkshopAPI methods")
         missing_rpc = sorted(m for m in called_rpc_methods if m not in api_methods)
-        missing_pywebview = sorted(m for m in called_pywebview_methods if m not in (api_methods | shell_methods))
+        missing_pywebview = sorted(m for m in called_pywebview_methods if m not in api_methods)
         self.assertEqual(missing_rpc, [], f"JS references non-existent WorkshopAPI methods: {missing_rpc}")
-        self.assertEqual(missing_pywebview, [], f"JS references non-existent PyWebView/shell methods: {missing_pywebview}")
+        self.assertEqual(missing_pywebview, [], f"JS references non-existent PyWebView methods: {missing_pywebview}")
 
     def test_js_syntax_with_node_if_available(self) -> None:
         node_bin = shutil.which("node")
@@ -410,7 +405,7 @@ for (const rel of config.scripts) {
   await railBtns[2].dispatchEvent({ type: "click" }); // backup
   await new Promise((r) => setTimeout(r, 30));
   const backupShown = !byId.viewBackup.classList.contains("hidden");
-  const serverControlsShownOnDesktop = !byId.serverConnControlsWrap.classList.contains("hidden") && byId.serverConnBrowserNote.classList.contains("hidden");
+  const serverControlsShownOnDesktop = !byId.serverConnControlsWrap.classList.contains("hidden");
   await railBtns[0].dispatchEvent({ type: "click" }); // write
   const writeShown = !byId.viewWrite.classList.contains("hidden");
 

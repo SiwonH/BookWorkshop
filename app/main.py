@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import gzip
 import hashlib
-import html as _html
 import inspect
 import json
 import os
@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -57,9 +58,10 @@ from app.gdrive_backup import (
     read_pending_backup,
     restore_remote_book_by_slug as restore_remote_book_op,
 )
-from app.gdrive_client import GDriveAuthStore, GDriveClient
+from app.gdrive_client import GDriveAuthStore, GDriveClient, parse_client_secret_json
 from app.korean_tools import count_text_metrics, find_matches, replace_text_korean
 from app.qr_svg import render_qr_svg
+from app.remote_client import RemoteCacheStore, RemoteServerClient
 from app.replay_store import ReplayStore
 from app.timestamp_proof import create_daily_proof, list_daily_proofs
 from app.updater import (
@@ -114,6 +116,7 @@ class WorkshopAPI:
         android_version_code: int = 0,
         android_restart_cb: Any = None,
         android_install_apk_cb: Any = None,
+        force_local: bool = False,
     ) -> None:
         self._lock = threading.RLock()
         self.app_state = AppStateStore(global_dir)
@@ -159,14 +162,125 @@ class WorkshopAPI:
             "handover_requester_label": "",
             "handover_requested_at": 0.0,
         }
-        if self.app_mode != "guest":
+        self._remote_client: RemoteServerClient | None = None
+        self._remote_cache = RemoteCacheStore(self.app_state.global_dir)
+        self._last_remote_lock_client_id: str = ""
+        self._remote_server_version: str = ""
+        if self.app_mode in ("normal", "android") and not force_local:
+            state = self.app_state.load()
+            remote_url = str(state.get("server_url") or "").strip().rstrip("/")
+            if state.get("client_mode") == "server" and remote_url.startswith(("http://", "https://")):
+                try:
+                    self._remote_client = RemoteServerClient(remote_url, self.app_state.global_dir)
+                except ValueError:
+                    self._remote_client = None
+                    self._try_load_last_book()
+            else:
+                self._try_load_last_book()
+        elif self.app_mode != "guest":
             self._try_load_last_book()
+
+    def is_remote_active(self) -> bool:
+        return self._remote_client is not None
+
+    def _close_local_book(self) -> None:
+        if self.backup_scheduler is not None:
+            try:
+                self.backup_scheduler.stop()
+            except Exception:
+                pass
+        if self.editor_store is not None:
+            try:
+                self.editor_store.flush_all()
+            except Exception:
+                pass
+            try:
+                self.editor_store.close()
+            except Exception:
+                pass
+        self.book_manager = BookManager()
+        self.editor_store = None
+        self.replay_store = None
+        self.export_manager = None
+        self.backup_manager = None
+        self.backup_scheduler = None
+
+    def _local_state_payload(self, state: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "theme": state.get("theme", "light"),
+            "palette": state.get("palette", "pink"),
+            "recent_books": state.get("recent_books", []),
+            "tsa_enabled": bool(state.get("tsa_enabled", True)),
+            "auto_backup_on_close": bool(state.get("auto_backup_on_close", True)),
+            "auto_backup_interval_min": int(state.get("auto_backup_interval_min", 15)),
+            "github_repo": str(state.get("github_repo") or ""),
+            "auto_check_updates": bool(state.get("auto_check_updates", True)),
+            "client_mode": str(state.get("client_mode") or "local"),
+            "server_url": str(state.get("server_url") or ""),
+        }
+
+    def _overlay_remote_bootstrap(self, remote: dict[str, Any]) -> dict[str, Any]:
+        state = self.app_state.load()
+        srv_ver = str(remote.get("app_version") or self._remote_server_version or "")
+        self._remote_server_version = srv_ver
+        srv_url = self._remote_client.server_url if self._remote_client is not None else str(state.get("server_url") or "")
+        remote["server_version"] = srv_ver
+        remote["app_version"] = APP_VERSION
+        remote["app_mode"] = self.app_mode
+        remote["android_version_code"] = self.android_version_code
+        remote["remote_mode"] = True
+        remote["server_url"] = srv_url
+        merged_state = dict(remote.get("app_state") or {})
+        merged_state["theme"] = state.get("theme", merged_state.get("theme", "light"))
+        merged_state["palette"] = state.get("palette", merged_state.get("palette", "pink"))
+        merged_state["github_repo"] = str(state.get("github_repo") or merged_state.get("github_repo") or "")
+        merged_state["auto_check_updates"] = bool(state.get("auto_check_updates", True))
+        merged_state["client_mode"] = "server"
+        merged_state["server_url"] = srv_url
+        remote["app_state"] = merged_state
+        book_title = str((remote.get("book") or {}).get("title") or "")
+        self._update_window_title(book_title)
+        return remote
+
+    def _forward_remote(self, method_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
+        rc = self._remote_client
+        if rc is None:
+            return self._err("원격 서버가 연결되어 있지 않습니다.")
+        send_args = list(args)
+        if kwargs:
+            # Resolve keyword arguments against WorkshopAPI method signature when called from Python tests.
+            orig = getattr(type(self), method_name, None)
+            if orig is not None:
+                bound = inspect.signature(orig).bind(self, *args, **kwargs)
+                bound.apply_defaults()
+                send_args = list(bound.arguments.values())[1:]
+        timeout = 60.0 if method_name in {
+            "run_gdrive_backup",
+            "pull_remote_into_current",
+            "restore_remote_book",
+            "export_book",
+            "export_book_proof_bundle",
+            "run_recovery_drill",
+            "restore_backup_to_folder",
+        } else 30.0
+        res = rc.call(method_name, send_args, timeout=timeout)
+        if isinstance(res, dict) and res.get("ok"):
+            if method_name in ("request_edit_lock", "heartbeat_edit_lock") and send_args:
+                if res.get("held_by_me") or res.get("still_holder"):
+                    self._last_remote_lock_client_id = str(send_args[0])
+            elif method_name == "release_edit_lock":
+                self._last_remote_lock_client_id = ""
+            if method_name in ("create_book", "open_book", "pull_remote_into_current", "restore_remote_book") and "has_book" in res:
+                self._overlay_remote_bootstrap(res)
+            elif method_name == "update_book_meta" and isinstance(res.get("book"), dict):
+                self._update_window_title(str(res["book"].get("title") or ""))
+        return res
 
     def current_window_title(self, book_title: str | None = None) -> str:
         prefix = (
             "[공용 PC 임시 모드] BookWorkshop"
             if self.app_mode == "guest"
-            else ("[TEST] BookWorkshop" if self.app_mode == "test" else "BookWorkshop")
+            else ("[TEST] BookWorkshop" if self.app_mode == "test" else ("BookWorkshop (서버)" if self.is_remote_active() else "BookWorkshop"))
         )
         if book_title is None:
             resolved = ""
@@ -312,39 +426,60 @@ class WorkshopAPI:
     def get_bootstrap(self) -> dict[str, Any]:
         with self._lock:
             state = self.app_state.load()
+            rc = self._remote_client
+            if rc is not None:
+                base_local = {
+                    "remote_mode": True,
+                    "server_url": rc.server_url,
+                    "server_version": self._remote_server_version,
+                    "app_version": APP_VERSION,
+                    "app_mode": self.app_mode,
+                    "android_version_code": self.android_version_code,
+                    "app_state": self._local_state_payload(state),
+                }
+                probe = rc.probe_health(timeout=1.5)
+                if not probe.get("ok"):
+                    return {
+                        "ok": False,
+                        "network_error": True,
+                        "error": str(probe.get("error") or "서버에 연결할 수 없습니다."),
+                        **base_local,
+                    }
+                self._remote_server_version = str(probe.get("version") or "")
+                base_local["server_version"] = self._remote_server_version
+                remote = rc.call("get_bootstrap", [], timeout=8.0)
+                if remote.get("auth_required"):
+                    return {
+                        "ok": False,
+                        "auth_required": True,
+                        "error": str(remote.get("error") or "서버 비밀번호가 필요합니다."),
+                        **base_local,
+                    }
+                if not remote.get("ok"):
+                    return {
+                        "ok": False,
+                        "network_error": bool(remote.get("network_error")),
+                        "error": str(remote.get("error") or "서버 초기화 실패"),
+                        **base_local,
+                    }
+                return self._overlay_remote_bootstrap(remote)
+
             has_book = self.book_manager.book_dir is not None and self.editor_store is not None
             payload: dict[str, Any] = {
                 "app_version": APP_VERSION,
                 "app_mode": self.app_mode,
                 "android_version_code": self.android_version_code,
+                "remote_mode": False,
+                "server_url": str(state.get("server_url") or ""),
+                "server_version": "",
                 "default_books_dir": str(self.books_dir),
                 "has_book": has_book,
                 "book_dir": str(self.book_manager.book_dir) if has_book else "",
                 "last_scene_id": self.app_state.get_last_scene(self.book_manager.book_dir) if (has_book and self.app_mode != "guest") else "",
                 "gdrive_status": self.gdrive_client.status_info(),
-                "app_state": {
-                    "theme": state.get("theme", "light"),
-                    "palette": state.get("palette", "pink"),
-                    "recent_books": state.get("recent_books", []),
-                    "tsa_enabled": bool(state.get("tsa_enabled", True)),
-                    "auto_backup_on_close": bool(state.get("auto_backup_on_close", True)),
-                    "auto_backup_interval_min": int(state.get("auto_backup_interval_min", 15)),
-                    "github_repo": str(state.get("github_repo") or ""),
-                    "auto_check_updates": bool(state.get("auto_check_updates", True)),
-                    "client_mode": str(state.get("client_mode") or "local"),
-                    "server_url": str(state.get("server_url") or ""),
-                },
+                "app_state": self._local_state_payload(state),
+                "auto_pull_gdrive": False,
             }
-            auto_pull = False
-            if self.app_mode != "server":
-                flag_path = self.app_state.global_dir / PENDING_GDRIVE_PULL_FLAG
-                if flag_path.is_file():
-                    auto_pull = True
-                    try:
-                        flag_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-            payload["auto_pull_gdrive"] = auto_pull
             if self.app_mode == "server":
                 with self._edit_lock_guard:
                     payload["edit_lock"] = self._snapshot_edit_lock_locked("")
@@ -444,6 +579,11 @@ class WorkshopAPI:
                 if isinstance(tsa_enabled, bool):
                     updates["tsa_enabled"] = tsa_enabled
                 state = self.app_state.update(**updates)
+                if self._remote_client is not None:
+                    try:
+                        self._remote_client.call("set_ui_prefs", [theme, palette, tsa_enabled], timeout=5.0)
+                    except Exception:
+                        pass
                 return self._ok(
                     theme=state["theme"],
                     palette=state["palette"],
@@ -859,11 +999,92 @@ class WorkshopAPI:
                 clean_mode = str(mode or "local").strip().lower()
                 if clean_mode not in ("local", "server"):
                     raise ValueError("연결 모드는 local 또는 server여야 합니다.")
-                norm_url = self._normalize_server_url(server_url) if clean_mode == "server" else str(server_url or "").strip().rstrip("/")
-                self.app_state.update(client_mode=clean_mode, server_url=norm_url)
-                return self._ok(client_mode=clean_mode, server_url=norm_url, restart_required=True)
+                if clean_mode == "local":
+                    norm_url = str(server_url or "").strip().rstrip("/")
+                    if norm_url:
+                        self.app_state.update(server_url=norm_url)
+                    res = self.switch_to_local_mode(False)
+                    res["client_mode"] = "local"
+                    res["server_url"] = str(self.app_state.load().get("server_url") or "")
+                    return res
+                norm_url = self._normalize_server_url(server_url)
+                self._close_local_book()
+                if self._remote_client is not None:
+                    if self._last_remote_lock_client_id:
+                        try:
+                            self._remote_client.release_lock(self._last_remote_lock_client_id, timeout=1.0)
+                        except Exception:
+                            pass
+                    self._remote_client.close()
+                self._last_remote_lock_client_id = ""
+                self._remote_server_version = ""
+                self.app_state.update(client_mode="server", server_url=norm_url)
+                self._remote_client = RemoteServerClient(norm_url, self.app_state.global_dir)
+                self._update_window_title("")
+                return self._ok(client_mode="server", server_url=norm_url, live_switched=True)
             except Exception as exc:
                 return self._err(exc)
+
+    def switch_to_local_mode(self, pull_gdrive: bool = False) -> dict[str, Any]:
+        with self._lock:
+            try:
+                rc = self._remote_client
+                if rc is not None:
+                    if self._last_remote_lock_client_id:
+                        try:
+                            rc.release_lock(self._last_remote_lock_client_id, timeout=1.0)
+                        except Exception:
+                            pass
+                    rc.close()
+                self._remote_client = None
+                self._last_remote_lock_client_id = ""
+                self._remote_server_version = ""
+                self.app_state.update(client_mode="local")
+                if self.app_mode != "guest":
+                    self._try_load_last_book()
+                boot = self.get_bootstrap()
+                boot["auto_pull_gdrive"] = bool(pull_gdrive)
+                boot["live_switched"] = True
+                return boot
+            except Exception as exc:
+                return self._err(exc)
+
+    def server_auth_login(self, password: str) -> dict[str, Any]:
+        with self._lock:
+            if self._remote_client is None:
+                return self._err("원격 서버가 연결되어 있지 않습니다.")
+            return self._remote_client.login(password)
+
+    def server_auth_logout(self) -> dict[str, Any]:
+        with self._lock:
+            if self._remote_client is not None:
+                self._remote_client.logout()
+            return self._ok()
+
+    def remote_cache_put(self, store: str, key: str, value: Any) -> dict[str, Any]:
+        try:
+            saved = self._remote_cache.put(store, key, value)
+            return self._ok(saved=bool(saved))
+        except Exception as exc:
+            return self._err(exc)
+
+    def remote_cache_get(self, store: str, key: str) -> dict[str, Any]:
+        try:
+            return self._ok(value=self._remote_cache.get(store, key))
+        except Exception as exc:
+            return self._err(exc)
+
+    def remote_cache_delete(self, store: str, key: str) -> dict[str, Any]:
+        try:
+            return self._ok(deleted=bool(self._remote_cache.delete(store, key)))
+        except Exception as exc:
+            return self._err(exc)
+
+    def remote_cache_list(self, store: str) -> dict[str, Any]:
+        try:
+            return self._ok(items=self._remote_cache.list_all(store))
+        except Exception as exc:
+            return self._err(exc)
 
     def relaunch_app(self) -> dict[str, Any]:
         with self._lock:
@@ -1389,6 +1610,24 @@ class WorkshopAPI:
     def open_path_in_explorer(self, file_path: str) -> dict[str, Any]:
         with self._lock:
             try:
+                if self._remote_client is not None:
+                    remote_res = self._remote_client.call("open_path_in_explorer", [file_path], timeout=30.0)
+                    if not remote_res.get("ok"):
+                        return remote_res
+                    dl_url = str(remote_res.get("download_url") or "").strip()
+                    if not dl_url:
+                        return remote_res
+                    fname = str(remote_res.get("filename") or Path(str(file_path or "download")).name)
+                    if self.app_mode == "android":
+                        dl_dir = self.books_dir / "_downloads"
+                    else:
+                        home_dl = Path.home() / "Downloads" / "BookWorkshop"
+                        dl_dir = home_dl if home_dl.parent.exists() else (self.books_dir / "_downloads")
+                    local_path = self._remote_client.download_file(dl_url, dl_dir, fname, timeout=60.0)
+                    if self.app_mode != "android" and sys.platform == "win32":
+                        subprocess.Popen(f'explorer /select,"{local_path}"')
+                    return self._ok(path=str(local_path), filename=local_path.name, downloaded=True)
+
                 bm, _ = self._require_book()
                 target = Path(str(file_path or "")).resolve()
                 rel = target.relative_to(bm.book_dir.resolve())
@@ -1561,6 +1800,10 @@ class WorkshopAPI:
                     return self._ok(cancelled=True)
                 clean = str(picked[0])
             with self._lock:
+                raw_json = Path(clean).read_text(encoding="utf-8")
+                if self._remote_client is not None:
+                    cid, csec = parse_client_secret_json(json.loads(raw_json))
+                    return self._remote_client.call("save_gdrive_oauth_client", [cid, csec], timeout=15.0)
                 self.gdrive_auth.import_client_json(Path(clean))
                 return self.get_backup_status()
         except Exception as exc:
@@ -2041,6 +2284,11 @@ class WorkshopAPI:
         if self._closing_in_progress:
             return False
 
+        if self._remote_client is not None:
+            self.shutdown(run_close_backup=False)
+            self._allow_close = True
+            return True
+
         if not self._needs_close_backup(run_close_backup=run_close_backup):
             self.shutdown(run_close_backup=False)
             self._allow_close = True
@@ -2196,6 +2444,20 @@ class WorkshopAPI:
         with self._lock:
             if self._shutdown_done:
                 return self._ok(flushed=0)
+            if self._remote_client is not None:
+                if self._last_remote_lock_client_id:
+                    try:
+                        self._remote_client.release_lock(self._last_remote_lock_client_id, timeout=1.5)
+                    except Exception:
+                        pass
+                try:
+                    self._remote_client.close()
+                except Exception:
+                    pass
+                self._remote_client = None
+                self._last_remote_lock_client_id = ""
+                self._shutdown_done = True
+                return self._ok(flushed=0)
             if self.backup_scheduler is not None:
                 try:
                     self.backup_scheduler.stop()
@@ -2228,309 +2490,63 @@ class WorkshopAPI:
 class JsApiProxy:
     """Expose only WorkshopAPI's JS-callable public methods to PyWebView.
 
-    Prevents PyWebView from recursively reflecting over internal sub-objects
-    (Path, BookManager, AppStateStore, GDriveClient, etc.).
+    In remote server mode, forwards DB/book/journal/lock/backup RPCs transparently
+    to the API-only server while keeping device-local methods local.
     """
 
-    _EXCLUDED_METHODS = frozenset({"attach_window", "current_window_title", "shutdown", "handle_window_closing"})
+    _EXCLUDED_METHODS = frozenset({
+        "attach_window",
+        "current_window_title",
+        "shutdown",
+        "handle_window_closing",
+        "is_remote_active",
+    })
+    _LOCAL_ONLY_METHODS = frozenset({
+        "get_bootstrap",
+        "test_server_connection",
+        "set_server_connection",
+        "switch_to_local_mode",
+        "server_auth_login",
+        "server_auth_logout",
+        "relaunch_app",
+        "check_app_update",
+        "install_app_update",
+        "set_update_settings",
+        "get_installer_downloads",
+        "open_external_url",
+        "remote_cache_put",
+        "remote_cache_get",
+        "remote_cache_delete",
+        "remote_cache_list",
+        "set_ui_prefs",
+        "pick_book_folder",
+        "pick_cover_image",
+        "open_path_in_explorer",
+        "import_gdrive_client_json",
+        "import_book_zip",
+        "export_book_zip",
+        "skip_close_backup",
+    })
 
     def __init__(self, api: WorkshopAPI) -> None:
         self._api = api
-        for name, _ in inspect.getmembers(type(api), predicate=inspect.isfunction):
+        for name, func in inspect.getmembers(type(api), predicate=inspect.isfunction):
             if name.startswith("_") or name in self._EXCLUDED_METHODS:
                 continue
-            setattr(self, name, getattr(api, name))
+            if name in self._LOCAL_ONLY_METHODS:
+                setattr(self, name, getattr(api, name))
+            else:
+                setattr(self, name, self._make_routed_method(api, name, func))
 
+    @staticmethod
+    def _make_routed_method(api: WorkshopAPI, name: str, orig_func: Any) -> Any:
+        @functools.wraps(orig_func)
+        def _routed(instance: WorkshopAPI, *args: Any, **kwargs: Any) -> Any:
+            if instance.is_remote_active():
+                return instance._forward_remote(name, args, kwargs)
+            return orig_func(instance, *args, **kwargs)
 
-PENDING_GDRIVE_PULL_FLAG = "pending_gdrive_pull.flag"
-
-
-def _probe_server_health(server_url: str, timeout: float = 1.5) -> dict[str, Any]:
-    """Quick GET /api/health probe used on startup and connecting-screen retries."""
-    clean = str(server_url or "").strip().rstrip("/")
-    if not clean.startswith(("http://", "https://")):
-        return {"ok": False, "error": "올바른 서버 주소가 아닙니다."}
-    req = urllib.request.Request(
-        f"{clean}/api/health",
-        headers={"Accept-Encoding": "gzip", "Accept": "application/json"},
-        method="GET",
-    )
-    t0 = time.monotonic()
-    try:
-        with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
-            raw = resp.read()
-            encoding = str(resp.headers.get("Content-Encoding") or "").lower()
-        latency_ms = int(round((time.monotonic() - t0) * 1000))
-        if "gzip" in encoding:
-            raw = gzip.decompress(raw)
-        parsed = json.loads(raw.decode("utf-8"))
-        if isinstance(parsed, dict) and parsed.get("ok") and parsed.get("mode") == "server":
-            return {
-                "ok": True,
-                "version": str(parsed.get("version") or ""),
-                "auth_required": bool(parsed.get("auth_required")),
-                "latency_ms": latency_ms,
-            }
-        return {"ok": False, "error": "BookWorkshop 서버 응답이 올바르지 않습니다."}
-    except Exception as exc:
-        return {"ok": False, "error": str(exc)}
-
-
-def _build_desktop_connecting_html(server_url: str, initial_error: str = "") -> str:
-    """Return Korean connecting/recovery page shown when desktop server probe exceeds 1.5s."""
-    safe_url = _html.escape(str(server_url or ""), quote=True)
-    safe_err = _html.escape(str(initial_error or "서버 응답을 기다리는 중…"), quote=True)
-    return f"""<!doctype html>
-<html lang="ko">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>BookWorkshop — 서버 연결 중</title>
-  <style>
-    * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-      padding: 24px; background: #FAF6F7; color: #2c2225;
-      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Noto Sans KR", sans-serif;
-    }}
-    .card {{
-      width: 100%; max-width: 440px; background: #fff; border: 1px solid #e7d8dd;
-      border-radius: 20px; padding: 28px 26px; box-shadow: 0 12px 32px rgba(44,34,37,.08);
-    }}
-    .head {{ display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }}
-    .spinner {{
-      width: 24px; height: 24px; border-radius: 50%;
-      border: 3px solid #f0dce2; border-top-color: #e06c88;
-      animation: spin 0.9s linear infinite; flex-shrink: 0;
-    }}
-    @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
-    h1 {{ margin: 0; font-size: 19px; }}
-    .url {{ font-size: 12.5px; color: #6c5960; word-break: break-all; margin: 4px 0 8px; }}
-    .status {{
-      padding: 10px 12px; border-radius: 10px; background: #faf3f5; border: 1px solid #eddce1;
-      font-size: 13px; color: #5b484f; line-height: 1.5; margin-bottom: 16px;
-    }}
-    button {{
-      width: 100%; padding: 11px 14px; border-radius: 10px; font-size: 14px; font-weight: 700;
-      cursor: pointer; margin-top: 8px; border: none;
-    }}
-    .pri {{ background: #e06c88; color: #fff; }}
-    .sec {{ background: #f4ecee; color: #2c2225; border: 1px solid #dfd0d5; }}
-    .addr-row {{ display: flex; gap: 8px; margin-top: 14px; }}
-    input {{
-      flex: 1; padding: 10px 12px; border: 1px solid #d9c5cb; border-radius: 10px; font-size: 13.5px;
-    }}
-    .addr-btn {{ width: auto; margin-top: 0; padding: 10px 14px; white-space: nowrap; }}
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="head">
-      <div class="spinner" aria-hidden="true"></div>
-      <h1>서버에 연결하는 중…</h1>
-    </div>
-    <div class="url">{safe_url}</div>
-    <div class="status" id="statusText">자동으로 3초마다 재시도합니다.<br>{safe_err}</div>
-    <button class="pri" type="button" onclick="switchLocal(true)">☁️ 로컬 전환 + Google Drive 최신본 받기</button>
-    <button class="sec" type="button" onclick="switchLocal(false)">💻 로컬 모드로 전환</button>
-    <button class="sec" type="button" onclick="openCache()">📡 오프라인 캐시로 열기</button>
-    <div class="addr-row">
-      <input id="srvUrl" type="url" value="{safe_url}" placeholder="https://book.example.com">
-      <button class="sec addr-btn" type="button" onclick="changeUrl()">🌐 변경</button>
-    </div>
-  </div>
-  <script>
-    (function () {{
-      var attempts = 0;
-      var stopped = false;
-      var statusEl = document.getElementById("statusText");
-      function setStatus(msg) {{
-        if (statusEl) statusEl.textContent = msg;
-      }}
-      function api() {{
-        return window.pywebview && window.pywebview.api;
-      }}
-      async function probeOnce() {{
-        if (stopped) return;
-        var a = api();
-        if (!a || typeof a.probe_server !== "function") return;
-        attempts += 1;
-        setStatus("서버 연결 재시도 중 (" + attempts + "회)…");
-        try {{
-          var res = await a.probe_server();
-          if (res && res.ok) {{
-            stopped = true;
-            setStatus("서버에 연결되었습니다! 작업실을 여는 중…");
-            await a.open_remote_url();
-            return;
-          }}
-          setStatus("자동으로 3초마다 재시도합니다 (" + attempts + "회 실패). " + ((res && res.error) || ""));
-        }} catch (_err) {{
-          setStatus("자동으로 3초마다 재시도합니다 (" + attempts + "회 실패).");
-        }}
-      }}
-      window.switchLocal = async function (pullGdrive) {{
-        stopped = true;
-        var a = api();
-        if (a && a.switch_to_local_mode) {{
-          var r = await a.switch_to_local_mode(Boolean(pullGdrive));
-          if (r && r.message) setStatus(r.message);
-        }}
-      }};
-      window.openCache = async function () {{
-        stopped = true;
-        var a = api();
-        if (a && a.open_remote_url) await a.open_remote_url();
-      }};
-      window.changeUrl = async function () {{
-        var val = (document.getElementById("srvUrl").value || "").trim();
-        var a = api();
-        if (a && a.set_server_url) {{
-          var r = await a.set_server_url(val);
-          if (r && !r.ok) setStatus("주소 오류: " + (r.error || ""));
-          else if (r && r.message) setStatus(r.message);
-        }}
-      }};
-      setTimeout(probeOnce, 1200);
-      setInterval(probeOnce, 3000);
-    }})();
-  </script>
-</body>
-</html>
-"""
-
-
-class DesktopShellBridge:
-    """Minimal native bridge exposed when Desktop EXE runs in remote server shell mode."""
-
-    def __init__(self, app_state: AppStateStore, server_url: str) -> None:
-        self._app_state = app_state
-        self._server_url = str(server_url or "").strip().rstrip("/")
-        self._window: Any = None
-
-    def attach_window(self, window: Any) -> None:
-        self._window = window
-
-    def get_shell_info(self) -> dict[str, Any]:
-        return {
-            "ok": True,
-            "platform": "desktop",
-            "client_mode": "server",
-            "server_url": self._server_url,
-            "app_version": APP_VERSION,
-        }
-
-    def probe_server(self) -> dict[str, Any]:
-        return _probe_server_health(self._server_url, timeout=2.0)
-
-    def open_remote_url(self) -> dict[str, Any]:
-        if self._window is not None and hasattr(self._window, "load_url"):
-            try:
-                self._window.load_url(self._server_url)
-                return {"ok": True}
-            except Exception as exc:
-                return {"ok": False, "error": str(exc)}
-        return {"ok": False, "error": "창이 준비되지 않았습니다."}
-
-    def _relaunch_or_notice(self) -> dict[str, Any]:
-        if not getattr(sys, "frozen", False):
-            return {"ok": True, "dev_mode": True, "message": "설정이 저장되었습니다. 앱을 다시 실행하면 적용됩니다."}
-        launch_windows_relaunch(Path(sys.executable).resolve(), os.getpid())
-        if self._window is not None:
-            threading.Timer(0.15, self._window.destroy).start()
-        return {"ok": True, "restarting": True}
-
-    def switch_to_local_mode(self, pull_gdrive: bool = False) -> dict[str, Any]:
-        if pull_gdrive:
-            try:
-                self._app_state.global_dir.mkdir(parents=True, exist_ok=True)
-                (self._app_state.global_dir / PENDING_GDRIVE_PULL_FLAG).write_text("1\n", encoding="utf-8")
-            except OSError:
-                pass
-        self._app_state.update(client_mode="local")
-        return self._relaunch_or_notice()
-
-    def set_server_url(self, server_url: str) -> dict[str, Any]:
-        try:
-            norm = WorkshopAPI._normalize_server_url(server_url)
-            self._server_url = norm
-            self._app_state.update(client_mode="server", server_url=norm)
-            return self._relaunch_or_notice()
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    def open_external_url(self, url: str) -> dict[str, Any]:
-        clean = str(url or "").strip()
-        if not clean.startswith(("http://", "https://")):
-            return {"ok": False, "error": "허용되지 않은 URL입니다."}
-        try:
-            import webbrowser
-
-            webbrowser.open(clean)
-            return {"ok": True}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    def check_shell_update(self, repo_override: str = "") -> dict[str, Any]:
-        try:
-            repo = str(repo_override or "").strip() or str(self._app_state.load().get("github_repo") or "").strip()
-            res = check_github_update(
-                repo,
-                APP_VERSION,
-                platform="desktop",
-                prefer_bundle=WorkshopAPI._supports_bundle_updates(),
-            )
-            if isinstance(res, dict):
-                res["update_target"] = "desktop_shell"
-            return res
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-
-    def install_shell_update(self, repo_override: str = "") -> dict[str, Any]:
-        try:
-            info = self.check_shell_update(repo_override)
-            if not info.get("ok"):
-                return info
-            if not info.get("has_update") or not info.get("download_url"):
-                return {"ok": False, "error": "설치할 수 있는 새 PC 앱 버전이 없습니다."}
-            if info.get("update_type") == "bundle" and info.get("bundle_download_url"):
-                installed = download_and_install_bundle(
-                    info["bundle_download_url"],
-                    str(info.get("latest_version") or ""),
-                    default_bundles_dir(self._app_state.global_dir),
-                )
-                if not getattr(sys, "frozen", False):
-                    return {
-                        "ok": True,
-                        "dev_mode": True,
-                        "message": f"개발 모드에서는 자동 재실행을 건너뛰고 번들만 설치했습니다: {installed['bundle_dir']}",
-                        **installed,
-                    }
-                launch_windows_relaunch(Path(sys.executable).resolve(), os.getpid())
-                if self._window is not None:
-                    threading.Timer(0.15, self._window.destroy).start()
-                return {"ok": True, "restarting": True, **installed}
-
-            target_exe = (
-                Path(sys.executable).resolve()
-                if getattr(sys, "frozen", False)
-                else (Path(__file__).resolve().parent.parent / "BookWorkshop.exe")
-            )
-            staged = download_and_stage_update(info["download_url"], target_exe)
-            if not getattr(sys, "frozen", False):
-                return {
-                    "ok": True,
-                    "dev_mode": True,
-                    "update_type": "exe",
-                    "message": f"개발 모드에서는 자동 교체를 건너뛰고 파일만 내려받았습니다: {staged['staged_path']}",
-                    **staged,
-                }
-            launch_windows_self_replace(Path(staged["staged_path"]), target_exe, os.getpid())
-            if self._window is not None:
-                threading.Timer(0.15, self._window.destroy).start()
-            return {"ok": True, "restarting": True, "update_type": "exe", **staged}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
+        return types.MethodType(_routed, api)
 
 
 def run_app(
@@ -2540,7 +2556,7 @@ def run_app(
     guest_mode: bool = False,
     force_local: bool = False,
 ) -> int:
-    """Launch BookWorkshop Lite with single-instance lock and PyWebView2 js_api."""
+    """Launch BookWorkshop Lite with single-instance lock and local PyWebView2 UI."""
     if webview is None:
         print("pywebview가 설치되어 있지 않아 데스크톱 GUI를 실행할 수 없습니다.", file=sys.stderr)
         return 1
@@ -2569,39 +2585,6 @@ def run_app(
         SingleInstanceLock.focus_existing_window(window_title)
         return 0
 
-    if app_mode == "normal" and not force_local:
-        app_state_store = AppStateStore(global_dir)
-        cfg = app_state_store.load()
-        remote_url = str(cfg.get("server_url") or "").strip().rstrip("/")
-        if cfg.get("client_mode") == "server" and remote_url.startswith(("http://", "https://")):
-            try:
-                shell_bridge = DesktopShellBridge(app_state_store, remote_url)
-                probe = _probe_server_health(remote_url, timeout=1.5)
-                if probe.get("ok"):
-                    window_kwargs: dict[str, Any] = {"url": remote_url}
-                else:
-                    window_kwargs = {"html": _build_desktop_connecting_html(remote_url, probe.get("error", ""))}
-                window = webview.create_window(
-                    title=f"BookWorkshop (서버) — {remote_url}",
-                    js_api=shell_bridge,
-                    width=1400,
-                    height=900,
-                    min_size=(820, 600),
-                    text_select=True,
-                    zoomable=True,
-                    **window_kwargs,
-                )
-                shell_bridge.attach_window(window)
-                storage_dir = global_dir / "webview_remote"
-                storage_dir.mkdir(parents=True, exist_ok=True)
-                webview.start(private_mode=False, storage_path=str(storage_dir), debug=debug)
-                return 0
-            except Exception as exc:
-                _show_error_dialog("BookWorkshop 서버 연결 오류", f"서버 모드를 열지 못했습니다:\n{exc}")
-                return 1
-            finally:
-                lock.release()
-
     api: WorkshopAPI | None = None
     try:
         index_html = _web_root() / "index.html"
@@ -2609,7 +2592,12 @@ def run_app(
             _show_error_dialog("BookWorkshop 시작 오류", f"UI 파일을 찾을 수 없습니다:\n{index_html}")
             return 1
 
-        api = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, app_mode=app_mode)
+        api = WorkshopAPI(
+            global_dir=global_dir,
+            books_dir=books_dir,
+            app_mode=app_mode,
+            force_local=force_local,
+        )
         window = webview.create_window(
             title=api.current_window_title(),
             url=index_html.as_uri(),

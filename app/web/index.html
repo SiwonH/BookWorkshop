@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#FAF6F7">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="manifest" href="manifest.webmanifest">
   <title>BookWorkshop</title>
   <link rel="stylesheet" href="styles/themes.css">
   <link rel="stylesheet" href="styles/layout.css">
@@ -489,9 +488,6 @@
             </div>
             <div id="serverConnTestResult" style="font-size:12.5px; color:var(--muted);"></div>
           </div>
-          <div id="serverConnBrowserNote" class="hidden" style="font-size:12.5px; color:var(--muted);">
-            브라우저에서 서버에 직접 접속 중입니다. 기존 PC .exe 또는 Android 앱에서도 서버 주소를 입력하면 동일한 단일 <code>journal.db</code>에 연결됩니다.
-          </div>
         </div>
       </div>
     </section>
@@ -908,6 +904,46 @@
         <button class="btn-secondary" id="conflictKeepServerBtn" type="button">서버 최신본 유지 (내 글 서랍 보관)</button>
         <button class="btn-primary" id="conflictUseLocalBtn" type="button">내 편집본으로 덮어쓰기 (서버본 백업)</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- 서버 연결 중 / 복구 모달 -->
+<div class="modal-backdrop hidden" id="serverConnectingModal" role="dialog" aria-modal="true" style="z-index:118;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2>🔄 서버에 연결하는 중…</h2>
+    </div>
+    <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
+      <div id="serverConnectingUrlText" style="font-size:12.5px; color:var(--muted); word-break:break-all;"></div>
+      <div id="serverConnectingStatusText" style="padding:10px 12px; border-radius:9px; background:var(--surface-2); border:1px solid var(--line); font-size:13px; line-height:1.5; color:var(--text);">
+        자동으로 3초마다 재시도합니다…
+      </div>
+      <button class="btn-primary" id="serverConnSwitchLocalPullBtn" type="button">☁️ 로컬 전환 + Google Drive 최신본 받기</button>
+      <button class="btn-secondary" id="serverConnSwitchLocalBtn" type="button">💻 로컬 모드로 전환</button>
+      <button class="btn-secondary" id="serverConnOpenCacheBtn" type="button">📡 오프라인 캐시로 열기</button>
+      <div class="field-row" style="gap:8px; margin-top:6px;">
+        <input class="field-input" id="serverConnChangeUrlInput" type="url" placeholder="https://book.example.com" style="flex:1;">
+        <button class="btn-secondary" id="serverConnChangeUrlBtn" type="button" style="white-space:nowrap;">변경</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 서버 비밀번호 인증 모달 -->
+<div class="modal-backdrop hidden" id="serverPasswordModal" role="dialog" aria-modal="true" style="z-index:119;">
+  <div class="modal-card dialog-sm">
+    <div class="modal-head">
+      <h2>🔒 서버 비밀번호 입력</h2>
+    </div>
+    <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
+      <div id="serverPasswordUrlText" style="font-size:12.5px; color:var(--muted); word-break:break-all;"></div>
+      <input class="field-input" id="serverPasswordInput" type="password" placeholder="서버 비밀번호" autocomplete="current-password">
+      <div id="serverPasswordErrorBox" class="hidden" style="padding:8px 10px; border-radius:8px; border:1px solid var(--danger); background:rgba(220,38,38,0.08); color:var(--danger); font-size:12.5px;"></div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between;">
+      <button class="btn-secondary" id="serverPasswordLocalBtn" type="button">로컬 모드로 전환</button>
+      <button class="btn-primary" id="serverPasswordSubmitBtn" type="button">연결하기</button>
     </div>
   </div>
 </div>
