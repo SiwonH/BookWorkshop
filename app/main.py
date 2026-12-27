@@ -2417,6 +2417,7 @@ class DesktopShellBridge:
             "platform": "desktop",
             "client_mode": "server",
             "server_url": self._server_url,
+            "app_version": APP_VERSION,
         }
 
     def probe_server(self) -> dict[str, Any]:

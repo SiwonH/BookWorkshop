@@ -1239,6 +1239,32 @@
 
   async function init() {
     try {
+      const missingMods = ["tree", "editor", "inspector", "macros", "replay", "publish", "backup"].filter(
+        (name) => !BW[name]
+      );
+      if (missingMods.length > 0) {
+        if (BW.platform === "web") {
+          let alreadyRetried = false;
+          try {
+            alreadyRetried = Boolean(typeof sessionStorage !== "undefined" && sessionStorage.getItem("bw_init_reload_once") === "1");
+            if (!alreadyRetried && typeof sessionStorage !== "undefined") {
+              sessionStorage.setItem("bw_init_reload_once", "1");
+            }
+          } catch (_err) {}
+          if (!alreadyRetried && typeof window.location?.reload === "function") {
+            window.location.reload();
+            return;
+          }
+        }
+        const heading = $("bookTitleHeading");
+        if (heading) heading.textContent = "로딩 실패 (새로고침 필요)";
+        showToast(`일부 스크립트를 불러오지 못했습니다 (${missingMods.join(", ")}). 새로고침해 주세요.`, "error");
+        return;
+      }
+      try {
+        if (typeof sessionStorage !== "undefined") sessionStorage.removeItem("bw_init_reload_once");
+      } catch (_err) {}
+
       setupResponsiveSidebars();
       BW.tree.bindTreeEvents();
       BW.editor.bindEditorEvents();
@@ -1258,7 +1284,11 @@
           showToast("오프라인 모드로 열렸습니다 (연결 복구 시 자동 동기화).", "info");
         }
       } else if (boot && boot.ok && BW.platform === "web") {
-        await BW.offline?.saveSnapshot?.("bootstrap", boot);
+        Promise.resolve(BW.offline?.saveSnapshot?.("bootstrap", boot)).catch(() => {});
+      }
+      if (!boot || !boot.ok) {
+        const heading = $("bookTitleHeading");
+        if (heading) heading.textContent = "연결 오류";
       }
       await applyBootstrapPayload(boot);
       if (boot && boot.ok) {
@@ -1266,6 +1296,8 @@
       }
     } catch (err) {
       console.error("BookWorkshop init failed:", err);
+      const heading = $("bookTitleHeading");
+      if (heading) heading.textContent = "초기화 오류";
       showToast(`초기화 오류: ${err && err.message ? err.message : err}`, "error");
     }
   }

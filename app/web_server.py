@@ -40,6 +40,8 @@ _ALLOWED_DOWNLOAD_EXTS = frozenset({
 })
 _ASSET_HREF_RE = re.compile(r'(href=")(styles/[^"?]+)(")')
 _ASSET_SRC_RE = re.compile(r'(src=")(js/[^"?]+)(")')
+_BUNDLE_CSS_TAG_RE = re.compile(r'<link\s+rel="stylesheet"\s+href="(styles/[^"?]+\.css)">')
+_BUNDLE_JS_TAG_RE = re.compile(r'<script[^>]+src="(js/[^"?]+\.js)"></script>')
 
 
 def compute_web_asset_version(web_dir: Path) -> str:
@@ -388,6 +390,7 @@ class BookWorkshopWebServer:
         self.web_dir = (web_dir or (Path(__file__).resolve().parent / "web")).resolve()
         self.secure_cookie = bool(secure_cookie)
         self.asset_version = compute_web_asset_version(self.web_dir)
+        self._bundled_css, self._bundled_js = self._build_asset_bundles()
 
         self.auth = ServerAuthManager(self.global_dir, password=password)
         self.api = WorkshopAPI(
@@ -405,6 +408,33 @@ class BookWorkshopWebServer:
         self._stopped = False
         self._stop_lock = threading.Lock()
         self._server_thread: threading.Thread | None = None
+
+    def _build_asset_bundles(self) -> tuple[bytes, bytes]:
+        index_file = self.web_dir / "index.html"
+        if not index_file.is_file():
+            return b"", b""
+        html_text = index_file.read_text(encoding="utf-8")
+        css_chunks: list[str] = []
+        for rel in _BUNDLE_CSS_TAG_RE.findall(html_text):
+            target = (self.web_dir / rel).resolve()
+            try:
+                target.relative_to(self.web_dir)
+            except ValueError:
+                continue
+            if target.is_file():
+                css_chunks.append(target.read_text(encoding="utf-8"))
+        js_chunks: list[str] = []
+        for rel in _BUNDLE_JS_TAG_RE.findall(html_text):
+            target = (self.web_dir / rel).resolve()
+            try:
+                target.relative_to(self.web_dir)
+            except ValueError:
+                continue
+            if target.is_file():
+                js_chunks.append(target.read_text(encoding="utf-8"))
+        css_bytes = "\n\n".join(css_chunks).encode("utf-8") if css_chunks else b""
+        js_bytes = ";\n\n".join(js_chunks).encode("utf-8") if js_chunks else b""
+        return css_bytes, js_bytes
 
     @property
     def server_address(self) -> tuple[str, int]:
@@ -555,6 +585,28 @@ class BookWorkshopWebServer:
                     return
                 text = index_file.read_text(encoding="utf-8")
                 ver = owner.asset_version
+                if owner._bundled_css:
+                    css_placed = False
+
+                    def _replace_css(_m: re.Match[str]) -> str:
+                        nonlocal css_placed
+                        if css_placed:
+                            return ""
+                        css_placed = True
+                        return f'<link rel="stylesheet" href="styles/app.bundle.css?v={ver}">'
+
+                    text = _BUNDLE_CSS_TAG_RE.sub(_replace_css, text)
+                if owner._bundled_js:
+                    js_placed = False
+
+                    def _replace_js(_m: re.Match[str]) -> str:
+                        nonlocal js_placed
+                        if js_placed:
+                            return ""
+                        js_placed = True
+                        return f'<script defer src="js/app.bundle.js?v={ver}"></script>'
+
+                    text = _BUNDLE_JS_TAG_RE.sub(_replace_js, text)
                 text = _ASSET_HREF_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={ver}{m.group(3)}", text)
                 text = _ASSET_SRC_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}?v={ver}{m.group(3)}", text)
                 raw = text.encode("utf-8")
@@ -572,6 +624,15 @@ class BookWorkshopWebServer:
                 clean_rel = rel_path.lstrip("/")
                 if not clean_rel or "\x00" in clean_rel or ".." in clean_rel.split("/"):
                     self._send_bytes(403, b"Forbidden", "text/plain; charset=utf-8")
+                    return
+                qver = (query_params.get("v") or [""])[0]
+                if clean_rel == "styles/app.bundle.css" and owner._bundled_css:
+                    cc = "public, max-age=31536000, immutable" if (qver and qver == owner.asset_version) else "no-cache, must-revalidate"
+                    self._send_bytes(200, owner._bundled_css, "text/css; charset=utf-8", cache_control=cc, compressible=True)
+                    return
+                if clean_rel == "js/app.bundle.js" and owner._bundled_js:
+                    cc = "public, max-age=31536000, immutable" if (qver and qver == owner.asset_version) else "no-cache, must-revalidate"
+                    self._send_bytes(200, owner._bundled_js, "application/javascript; charset=utf-8", cache_control=cc, compressible=True)
                     return
                 target = (owner.web_dir / clean_rel).resolve()
                 try:
@@ -608,7 +669,6 @@ class BookWorkshopWebServer:
                     )
                     return
 
-                qver = (query_params.get("v") or [""])[0]
                 if qver and qver == owner.asset_version:
                     cc = "public, max-age=31536000, immutable"
                 else:

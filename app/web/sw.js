@@ -7,18 +7,8 @@ const SHELL_URLS = [
   "index.html",
   "manifest.webmanifest",
   "icon.svg",
-  "styles/themes.css",
-  "styles/layout.css",
-  "js/bridge.js",
-  "js/offline_outbox.js",
-  "js/macros.js",
-  "js/tree.js",
-  "js/editor.js",
-  "js/inspector.js",
-  "js/replay.js",
-  "js/publish.js",
-  "js/backup.js",
-  "js/app.js",
+  "styles/app.bundle.css",
+  "js/app.bundle.js",
 ];
 
 self.addEventListener("install", (event) => {

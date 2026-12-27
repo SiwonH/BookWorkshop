@@ -831,8 +831,17 @@
         cancelText: "취소",
       });
       if (!ok) return;
-      if (BW.editor?.flushCurrent) await BW.editor.flushCurrent();
-      const sr = await BW.shell.switchToLocalMode();
+      try {
+        if (BW.editor?.flushCurrent) await BW.editor.flushCurrent();
+      } catch (_err) {
+        // Transient server error during flush must not block switching to local mode
+      }
+      let sr = null;
+      try {
+        sr = await BW.shell.switchToLocalMode();
+      } catch (err) {
+        sr = { ok: false, error: err && err.message ? err.message : String(err) };
+      }
       if (!sr || !sr.ok) return showToast(sr?.error || "로컬 모드 전환 실패", "error");
       if (sr.message) showToast(sr.message, "info");
     });

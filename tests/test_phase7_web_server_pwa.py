@@ -101,16 +101,45 @@ class TestPhase7WebServerAndPWA(unittest.TestCase):
                 asset_ver = health["asset_version"]
                 self.assertEqual(len(asset_ver), 10)
 
-                # 2. Index HTML (gzipped, keep-alive, asset version injected, manifest linked)
+                # 2. Index HTML (gzipped, keep-alive, bundled CSS/JS with asset version, manifest linked)
                 st, hdrs, raw = client.request("/", headers={"Accept-Encoding": "gzip"})
                 self.assertEqual(st, 200)
                 self.assertEqual(hdrs.get("connection", "").lower(), "keep-alive")
                 self.assertEqual(hdrs.get("content-encoding"), "gzip")
                 self.assertIn("no-cache", hdrs.get("cache-control", ""))
                 index_html = gzip.decompress(raw).decode("utf-8")
-                self.assertIn(f"styles/layout.css?v={asset_ver}", index_html)
-                self.assertIn(f"js/offline_outbox.js?v={asset_ver}", index_html)
+                self.assertIn(f"styles/app.bundle.css?v={asset_ver}", index_html)
+                self.assertIn(f"js/app.bundle.js?v={asset_ver}", index_html)
+                self.assertEqual(len(re.findall(r'<link[^>]+href="styles/[^"]+"', index_html)), 1)
+                self.assertEqual(len(re.findall(r'<script[^>]+src="js/[^"]+"', index_html)), 1)
                 self.assertIn("manifest.webmanifest", index_html)
+
+                # 2a. Bundled CSS & JS routes (gzipped, immutable, valid JS syntax)
+                st, hdrs, gz_bundle_css = client.request(
+                    f"/styles/app.bundle.css?v={asset_ver}",
+                    headers={"Accept-Encoding": "gzip"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(hdrs.get("content-encoding"), "gzip")
+                self.assertIn("immutable", hdrs.get("cache-control", ""))
+                self.assertIn("status-pill.offline", gzip.decompress(gz_bundle_css).decode("utf-8"))
+
+                st, hdrs, gz_bundle_js = client.request(
+                    f"/js/app.bundle.js?v={asset_ver}",
+                    headers={"Accept-Encoding": "gzip"},
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(hdrs.get("content-encoding"), "gzip")
+                self.assertIn("immutable", hdrs.get("cache-control", ""))
+                bundle_js_text = gzip.decompress(gz_bundle_js).decode("utf-8")
+                self.assertIn("bookworkshop_outbox_v1", bundle_js_text)
+                self.assertIn("initMacrosModal", bundle_js_text)
+                node_bin = shutil.which("node")
+                if node_bin:
+                    bundle_js_file = tmp_dir / "app.bundle.js"
+                    bundle_js_file.write_text(bundle_js_text, encoding="utf-8")
+                    chk = subprocess.run([node_bin, "--check", str(bundle_js_file)], capture_output=True, text=True)
+                    self.assertEqual(chk.returncode, 0, f"Bundled JS syntax error: {chk.stderr}")
 
                 # 2b. Uncompressed Index HTML omits Content-Length and uses chunked Transfer-Encoding
                 st, hdrs, raw_html = client.request("/")

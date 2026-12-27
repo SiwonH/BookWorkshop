@@ -965,6 +965,182 @@ for (const rel of config.scripts) {
             self.assertTrue(data["hiddenAfterDismiss"])
             self.assertTrue(data["stayedHiddenAfterRecovery"])
 
+    def test_js_switch_to_local_mode_compat_with_legacy_zero_arg_desktop_bridge(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
+        has_hidden = {}
+        for m in re.finditer(r'<[^>]*\bid=["\']([^"\']+)["\'][^>]*>', html):
+            cls_match = re.search(r'class=["\']([^"\']*)["\']', m.group(0))
+            has_hidden[m.group(1)] = bool(cls_match and "hidden" in cls_match.group(1).split())
+        scripts = re.findall(r'<script[^>]+src=["\']([^"\']+\.js)["\']', html)
+
+        node_script = r"""
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+class MockClassList {
+  constructor() { this.set = new Set(); }
+  add(...c) { c.forEach((x) => x && this.set.add(x)); }
+  remove(...c) { c.forEach((x) => this.set.delete(x)); }
+  contains(c) { return this.set.has(c); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this.set.has(c)) { this.set.delete(c); return false; }
+      this.set.add(c); return true;
+    }
+    if (force) this.set.add(c); else this.set.delete(c);
+    return Boolean(force);
+  }
+}
+
+class MockNode {
+  constructor(tag, id = "") {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id;
+    this.nodeType = tag === "#text" ? 3 : 1;
+    this.classList = new MockClassList();
+    this.dataset = {};
+    this.style = { setProperty() {}, removeProperty() {} };
+    this.listeners = {};
+    this.childNodes = [];
+    this._text = "";
+  }
+  get textContent() { return this._text; }
+  set textContent(v) { this._text = String(v ?? ""); }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  removeEventListener() {}
+  async dispatchEvent(e) {
+    for (const fn of this.listeners[e.type] || []) {
+      await fn({ preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this, ...e });
+    }
+  }
+  appendChild(n) { this.childNodes.push(n); return n; }
+  remove() {}
+  focus() {}
+  select() {}
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+}
+
+const byId = {};
+for (const id of config.htmlIds) {
+  const el = new MockNode("div", id);
+  if (config.hasHidden[id]) el.classList.add("hidden");
+  byId[id] = el;
+}
+
+const mockDocument = {
+  readyState: "loading",
+  visibilityState: "visible",
+  documentElement: new MockNode("html"),
+  body: new MockNode("body"),
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => new MockNode(tag),
+  createTextNode: (t) => { const n = new MockNode("#text"); n.textContent = t; return n; },
+  addEventListener() {},
+  querySelector: () => null,
+  querySelectorAll: () => [],
+};
+mockDocument.documentElement.setAttribute = () => {};
+mockDocument.documentElement.getAttribute = () => "light";
+
+const legacyCalls = [];
+const modernCalls = [];
+
+const sandbox = {
+  console: { log() {}, warn() {}, error() {} },
+  document: mockDocument,
+  location: { protocol: "http:", hostname: "192.168.45.130", origin: "http://192.168.45.130:8090", replace() {} },
+  navigator: { onLine: true, userAgent: "Windows" },
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  requestAnimationFrame: (fn) => { fn(); return 0; },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  pywebview: {
+    api: {
+      async switch_to_local_mode() {
+        legacyCalls.push(Array.from(arguments));
+        if (arguments.length > 0) {
+          throw new TypeError("DesktopShellBridge.switch_to_local_mode() takes 1 positional argument but 2 were given");
+        }
+        return { ok: true, restarting: true };
+      },
+      async get_shell_info() {
+        return { ok: true, platform: "desktop", client_mode: "server", server_url: "http://192.168.45.130:8090" };
+      },
+      async set_server_url(url) { return { ok: true, server_url: url }; },
+      async open_external_url() { return { ok: true }; },
+    },
+  },
+};
+sandbox.window = sandbox;
+sandbox.window.addEventListener = () => {};
+sandbox.window.removeEventListener = () => {};
+
+const ctx = vm.createContext(sandbox);
+for (const rel of ["js/bridge.js", "js/backup.js"]) {
+  vm.runInContext(fs.readFileSync(path.join(config.webDir, rel), "utf8"), ctx, { filename: rel });
+}
+
+(async () => {
+  // Bind backup events and stub confirmDialog + failing flushCurrent
+  sandbox.BW.ui.confirmDialog = async () => true;
+  sandbox.BW.editor = { flushCurrent: async () => { throw new Error("server timeout"); } };
+  sandbox.BW.backup.bindBackupEvents();
+
+  const leg0 = await sandbox.BW.shell.switchToLocalMode();
+  const legTrue = await sandbox.BW.shell.switchToLocalMode(true);
+
+  await byId.switchLocalModeBtn.dispatchEvent({ type: "click" });
+  const btnLegacyCount = legacyCalls.length;
+
+  // Switch to modern 1-arg bridge
+  sandbox.pywebview.api.switch_to_local_mode = async function (pullGdrive) {
+    modernCalls.push(Array.from(arguments));
+    return { ok: true, pullGdrive: Boolean(pullGdrive) };
+  };
+  const modTrue = await sandbox.BW.shell.switchToLocalMode(true);
+  const modFalse = await sandbox.BW.shell.switchToLocalMode(false);
+
+  process.stdout.write(JSON.stringify({
+    leg0,
+    legTrue,
+    legacyCalls,
+    btnLegacyCount,
+    modTrue,
+    modFalse,
+    modernCalls,
+  }));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err));
+  process.exit(1);
+});
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "cfg.json"
+            js_runner = Path(tmp) / "legacy_switch_smoke.js"
+            cfg_path.write_text(
+                json.dumps({"webDir": str(WEB_DIR), "htmlIds": html_ids, "hasHidden": has_hidden, "scripts": scripts}),
+                encoding="utf-8",
+            )
+            js_runner.write_text(node_script, encoding="utf-8")
+            proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"Legacy switch test failed:\n{proc.stderr}\n{proc.stdout}")
+            data = json.loads(proc.stdout)
+            self.assertTrue(data["leg0"]["ok"])
+            self.assertTrue(data["legTrue"]["ok"])
+            self.assertEqual(data["legacyCalls"], [[], [True], [], []])
+            self.assertEqual(data["btnLegacyCount"], 4)
+            self.assertTrue(data["modTrue"]["ok"])
+            self.assertTrue(data["modTrue"]["pullGdrive"])
+            self.assertTrue(data["modFalse"]["ok"])
+            self.assertEqual(data["modernCalls"], [[True], []])
+
 
 if __name__ == "__main__":
     unittest.main()

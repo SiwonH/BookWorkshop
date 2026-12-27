@@ -222,26 +222,53 @@
     },
     async setServerConfig(mode, url = "") {
       if (isAndroidShell()) {
-        return { ok: Boolean(window.BookWorkshopAndroidShell.setServerConfig(String(mode || "local"), String(url || ""))) };
+        try {
+          return { ok: Boolean(window.BookWorkshopAndroidShell.setServerConfig(String(mode || "local"), String(url || ""))) };
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
       }
       if (isDesktopShell()) {
-        if (String(mode) === "local") {
-          return await window.pywebview.api.switch_to_local_mode();
+        try {
+          if (String(mode) === "local") {
+            return await window.pywebview.api.switch_to_local_mode();
+          }
+          return await window.pywebview.api.set_server_url(String(url || ""));
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
         }
-        return await window.pywebview.api.set_server_url(String(url || ""));
       }
       return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
     },
     async switchToLocalMode(pullGdrive = false) {
       const wantPull = Boolean(pullGdrive);
       if (isAndroidShell()) {
-        if (wantPull && typeof window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull === "function") {
-          return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull()) };
+        try {
+          if (wantPull && typeof window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull === "function") {
+            return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalModeWithGdrivePull()) };
+          }
+          return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalMode()) };
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
         }
-        return { ok: Boolean(window.BookWorkshopAndroidShell.switchToLocalMode()) };
       }
       if (isDesktopShell()) {
-        return await window.pywebview.api.switch_to_local_mode(wantPull);
+        if (wantPull) {
+          try {
+            return await window.pywebview.api.switch_to_local_mode(true);
+          } catch (_err) {
+            try {
+              return await window.pywebview.api.switch_to_local_mode();
+            } catch (err2) {
+              return { ok: false, error: err2 && err2.message ? err2.message : String(err2) };
+            }
+          }
+        }
+        try {
+          return await window.pywebview.api.switch_to_local_mode();
+        } catch (err) {
+          return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
       }
       return { ok: false, error: "네이티브 앱 환경에서만 전환할 수 있습니다." };
     },

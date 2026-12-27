@@ -2191,8 +2191,13 @@
         cancelText: "계속 재시도",
       });
       if (!ok) return;
-      const sr = await BW.shell?.switchToLocalMode?.(true);
-      if (sr && !sr.ok) showToast(sr.error || "로컬 모드 전환 실패", "error");
+      let sr = null;
+      try {
+        sr = await BW.shell?.switchToLocalMode?.(true);
+      } catch (err) {
+        sr = { ok: false, error: err && err.message ? err.message : String(err) };
+      }
+      if (!sr || !sr.ok) showToast(sr?.error || "로컬 모드 전환 실패", "error");
     });
     window.addEventListener("offline", () => {
       markOfflineDetected();
