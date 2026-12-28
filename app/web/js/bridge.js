@@ -183,14 +183,14 @@
       }
     }
     if (hint.client_mode === "server") {
-      const statusEl = $("startupSplashStatus");
-      if (statusEl) statusEl.textContent = "서버에 연결하는 중…";
-      const urlEl = $("startupSplashUrl");
-      const urlTxt = String(hint.server_url || "").trim();
-      if (urlEl && urlTxt) {
-        urlEl.textContent = urlTxt;
-        urlEl.classList?.remove?.("hidden");
+      if (typeof document !== "undefined" && document.documentElement) {
+        document.documentElement.setAttribute("data-boot-mode", "server");
       }
+      const urlTxt = String(hint.server_url || "").trim();
+      const urlEl = $("serverConnectingUrlText");
+      if (urlEl && urlTxt) urlEl.textContent = urlTxt;
+      const inputEl = $("serverConnChangeUrlInput");
+      if (inputEl && urlTxt) inputEl.value = urlTxt;
     }
   })();
 

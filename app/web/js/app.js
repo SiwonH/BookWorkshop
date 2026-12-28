@@ -134,7 +134,7 @@
 
   async function applyBootstrapPayload(data) {
     if (!data || !data.ok) {
-      hideStartupSplash();
+      clearBootModeAttr();
       showToast(data?.error || "초기화 실패", "error");
       return;
     }
@@ -202,7 +202,7 @@
       BW.tree.renderTree(null);
       BW.editor.clearScene("먼저 책 공방을 열어 주세요.");
       BW.backup?.refreshServerConnectionUi?.();
-      hideStartupSplash();
+      clearBootModeAttr();
       $("bookModal")?.classList.remove("hidden");
       return;
     }
@@ -244,7 +244,7 @@
     BW.publish?.refresh();
     BW.backup?.refresh();
     BW.backup?.refreshServerConnectionUi?.();
-    hideStartupSplash();
+    clearBootModeAttr();
   }
 
   let serverConnectRetryTimer = null;
@@ -252,30 +252,22 @@
   let serverConnectBusy = false;
   let serverConnectSwitching = false;
   let serverConnectGen = 0;
-  let startupConnectGraceTimer = null;
-  let startupConnectGraceMs = 300;
 
-  function clearStartupConnectGraceTimer() {
-    if (startupConnectGraceTimer !== null) {
-      clearTimeout(startupConnectGraceTimer);
-      startupConnectGraceTimer = null;
+  function setBootModeAttr(mode) {
+    const html = document.documentElement;
+    if (!html) return;
+    const clean = String(mode || "").trim();
+    if (clean) {
+      html.setAttribute?.("data-boot-mode", clean);
+    } else if (typeof html.removeAttribute === "function") {
+      html.removeAttribute("data-boot-mode");
+    } else {
+      html.setAttribute?.("data-boot-mode", "");
     }
   }
 
-  function hideStartupSplash() {
-    clearStartupConnectGraceTimer();
-    $("startupSplash")?.classList.add("hidden");
-  }
-
-  function updateStartupSplash(statusText, urlText = "") {
-    const statusEl = $("startupSplashStatus");
-    if (statusEl && statusText) statusEl.textContent = statusText;
-    const urlEl = $("startupSplashUrl");
-    if (urlEl) {
-      const cleanUrl = String(urlText || "").trim();
-      urlEl.textContent = cleanUrl;
-      urlEl.classList.toggle("hidden", !cleanUrl);
-    }
+  function clearBootModeAttr() {
+    setBootModeAttr("");
   }
 
   const serverWatch = {
@@ -555,7 +547,6 @@
 
   function stopServerConnectRetry() {
     serverConnectGen += 1;
-    clearStartupConnectGraceTimer();
     clearServerConnectRetryTimer();
     serverConnectAttempts = 0;
     serverConnectBusy = false;
@@ -653,6 +644,7 @@
       }
     }
     $("bookTitleHeading") && ($("bookTitleHeading").textContent = "서버 연결 중...");
+    if (!BW.state.hasBook) setBootModeAttr("server");
     $("serverPasswordModal")?.classList.add("hidden");
     $("serverConnectingModal")?.classList.remove("hidden");
     if (!initialPending) {
@@ -676,6 +668,7 @@
       $("serverPasswordErrorBox").classList.toggle("hidden", !msg || msg === "서버 비밀번호가 필요합니다.");
     }
     if ($("serverPasswordInput")) $("serverPasswordInput").value = "";
+    if (!BW.state.hasBook) setBootModeAttr("auth");
     $("serverConnectingModal")?.classList.add("hidden");
     $("serverPasswordModal")?.classList.remove("hidden");
     requestAnimationFrame(() => $("serverPasswordInput")?.focus());
@@ -1883,7 +1876,7 @@
         (name) => !BW[name]
       );
       if (missingMods.length > 0) {
-        hideStartupSplash();
+        clearBootModeAttr();
         const heading = $("bookTitleHeading");
         if (heading) heading.textContent = "로딩 실패 (재실행 필요)";
         showToast(`일부 스크립트를 불러오지 못했습니다 (${missingMods.join(", ")}). 앱을 다시 실행해 주세요.`, "error");
@@ -1914,31 +1907,22 @@
         if (hint.remote_mode) {
           BW.state.remoteMode = true;
           BW.state.serverUrl = String(hint.server_url || "");
-          updateStartupSplash("서버에 연결하는 중…", hint.server_url || "");
-          startupConnectGraceTimer = setTimeout(() => {
-            startupConnectGraceTimer = null;
-            if (
-              bootGen === serverConnectGen &&
-              !serverConnectSwitching &&
-              !BW.state.hasBook &&
-              $("serverPasswordModal")?.classList.contains("hidden")
-            ) {
-              showServerConnectingModal(
-                { server_url: hint.server_url, app_state: { theme: hint.theme, palette: hint.palette } },
-                { initialPending: true }
-              );
-            }
-          }, startupConnectGraceMs);
+          showServerConnectingModal(
+            { server_url: hint.server_url, app_state: { theme: hint.theme, palette: hint.palette } },
+            { initialPending: true }
+          );
+        } else {
+          clearBootModeAttr();
+          $("serverConnectingModal")?.classList.add("hidden");
         }
       }
       const boot = await BW.api.callApi("get_bootstrap");
-      clearStartupConnectGraceTimer();
       if (bootGen !== serverConnectGen || serverConnectSwitching) {
         return;
       }
       await handleBootstrapResult(boot);
     } catch (err) {
-      hideStartupSplash();
+      clearBootModeAttr();
       console.error("BookWorkshop init failed:", err);
       const heading = $("bookTitleHeading");
       if (heading) heading.textContent = "초기화 오류";
@@ -2000,9 +1984,6 @@
     handleAndroidBack,
     syncGdriveAuthOnResume,
     stopServerConnectRetry,
-    setStartupConnectGraceMs: (ms) => {
-      startupConnectGraceMs = Math.max(0, Number(ms) || 0);
-    },
     refreshServerAvailabilityWatch,
     stopServerAvailabilityWatch,
     probeSavedServerOnce,

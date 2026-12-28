@@ -8,6 +8,20 @@
   <title>BookWorkshop</title>
   <link rel="stylesheet" href="styles/themes.css">
   <link rel="stylesheet" href="styles/layout.css">
+  <script>
+    (function () {
+      try {
+        var raw = localStorage.getItem("bw_boot_hint");
+        if (!raw) return;
+        var h = JSON.parse(raw);
+        if (!h || typeof h !== "object") return;
+        var el = document.documentElement;
+        if (h.theme === "light" || h.theme === "dark") el.setAttribute("data-theme", h.theme);
+        if (h.palette) el.setAttribute("data-palette", String(h.palette));
+        if (h.client_mode === "server") el.setAttribute("data-boot-mode", "server");
+      } catch (_e) {}
+    })();
+  </script>
   <script defer src="js/bridge.js"></script>
   <script defer src="js/offline_outbox.js"></script>
   <script defer src="js/macros.js"></script>
@@ -932,7 +946,7 @@
     <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
       <div id="serverConnectingUrlText" style="font-size:12.5px; color:var(--muted); word-break:break-all;"></div>
       <div id="serverConnectingStatusText" style="padding:10px 12px; border-radius:9px; background:var(--surface-2); border:1px solid var(--line); font-size:13px; line-height:1.5; color:var(--text);">
-        자동으로 3초마다 재시도합니다…
+        서버에 연결하는 중…
       </div>
       <button class="btn-primary" id="serverConnSwitchLocalPullBtn" type="button">☁️ 로컬 전환 + Google Drive 최신본 받기</button>
       <button class="btn-secondary" id="serverConnSwitchLocalBtn" type="button">💻 로컬 모드로 전환</button>
@@ -1013,16 +1027,6 @@
 </button>
 <button class="mobile-unlock-fab mobile-only hidden" id="mobileUnlockFab" type="button">🔓 잠금 해제</button>
 <div class="mobile-dim mobile-only hidden" id="mobileDim"></div>
-
-<!-- 초기 구동 커버 (빈 집필창 깜빡임 방지) -->
-<div class="startup-splash" id="startupSplash" role="status" aria-live="polite">
-  <div class="startup-splash-card">
-    <div class="startup-splash-logo" aria-hidden="true">B</div>
-    <div class="startup-splash-title">BookWorkshop</div>
-    <div class="startup-splash-status" id="startupSplashStatus">작업실을 여는 중…</div>
-    <div class="startup-splash-url hidden" id="startupSplashUrl"></div>
-  </div>
-</div>
 
 <!-- 토스트 -->
 <div class="toast-stack" id="toastContainer"></div>
