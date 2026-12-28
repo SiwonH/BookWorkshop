@@ -270,6 +270,13 @@
         // Ignore on desktop or older WebViews
       }
     },
+    restartInput() {
+      try {
+        window.BookWorkshopAndroid?.restartInput?.();
+      } catch (_err) {
+        // Ignore on desktop or older APKs
+      }
+    },
     setSystemBarColor(hex, isDark) {
       try {
         window.BookWorkshopAndroid?.setSystemBarColor?.(String(hex || ""), Boolean(isDark));

@@ -6,6 +6,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -17,7 +18,10 @@ import android.os.Process
 import android.provider.Settings
 import android.util.Base64
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.inputmethod.InputMethodManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -60,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private var bridgeModule: PyObject? = null
     private var activeWebDir: File? = null
     private var lastImeVisible: Boolean = false
+    private var legacyImeLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
     private var uiRevealed: Boolean = false
     private var emblemPulse: ObjectAnimator? = null
     private val revealFallbackRunnable = Runnable { revealWebViewIfPending() }
@@ -90,6 +95,8 @@ class MainActivity : AppCompatActivity() {
             .withEndAction {
                 loadingView.visibility = View.GONE
                 loadingView.alpha = 1f
+                (loadingView.parent as? ViewGroup)?.removeView(loadingView)
+                webView?.requestFocus(View.FOCUS_DOWN)
             }
             .start()
     }
@@ -227,6 +234,21 @@ class MainActivity : AppCompatActivity() {
         fun hideKeyboard() = hideKeyboardInternal()
 
         @JavascriptInterface
+        fun restartInput() {
+            mainHandler.post {
+                val wv = webView ?: return@post
+                try {
+                    if (!wv.hasFocus()) {
+                        wv.requestFocus()
+                    }
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.restartInput(wv)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun setSystemBarColor(bgHex: String, isDark: Boolean) = setSystemBarColorInternal(bgHex, isDark)
 
         @JavascriptInterface
@@ -316,7 +338,6 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setBackgroundColor(bgColor)
             isClickable = true
-            isFocusable = true
             setPadding(dp(24), dp(24), dp(24), dp(24))
         }
         loadingView.addView(emblemBadge)
@@ -346,14 +367,39 @@ class MainActivity : AppCompatActivity() {
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > sysBars.bottom
             val bottom = maxOf(sysBars.bottom, ime.bottom)
-            view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottom)
-            if (imeVisible != lastImeVisible) {
-                lastImeVisible = imeVisible
-                notifyWebImeState(imeVisible)
+            if (
+                view.paddingLeft != sysBars.left ||
+                view.paddingTop != sysBars.top ||
+                view.paddingRight != sysBars.right ||
+                view.paddingBottom != bottom
+            ) {
+                view.setPadding(sysBars.left, sysBars.top, sysBars.right, bottom)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime()) && ime.bottom > sysBars.bottom
+                if (imeVisible != lastImeVisible) {
+                    lastImeVisible = imeVisible
+                    notifyWebImeState(imeVisible)
+                }
             }
             WindowInsetsCompat.CONSUMED
+        }
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            val decor = window.decorView
+            val listener = ViewTreeObserver.OnGlobalLayoutListener {
+                val rect = Rect()
+                decor.getWindowVisibleDisplayFrame(rect)
+                val rootH = decor.height
+                val imeVisible = rootH > 0 && (rootH - rect.bottom) > dp(140)
+                if (imeVisible != lastImeVisible) {
+                    lastImeVisible = imeVisible
+                    notifyWebImeState(imeVisible)
+                }
+            }
+            legacyImeLayoutListener = listener
+            decor.viewTreeObserver.addOnGlobalLayoutListener(listener)
         }
 
         setContentView(rootContainer)
@@ -577,9 +623,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     private fun setupAndShowWebView() {
         if (isFinishing || isDestroyed) return
+        if (BuildConfig.DEBUG) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
 
         val assetLoaderBuilder = WebViewAssetLoader.Builder()
         val bundleWeb = activeWebDir
@@ -594,6 +643,8 @@ class MainActivity : AppCompatActivity() {
             .build()
 
         val wv = WebView(this).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
@@ -601,6 +652,15 @@ class MainActivity : AppCompatActivity() {
             settings.allowContentAccess = false
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
+            setOnTouchListener { v, event ->
+                if (event.action == MotionEvent.ACTION_DOWN && !v.hasFocus()) {
+                    v.requestFocus()
+                }
+                false
+            }
             addJavascriptInterface(BookWorkshopJsBridge(), "BookWorkshopAndroid")
 
             webViewClient = object : WebViewClient() {
@@ -637,6 +697,7 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
+        wv.requestFocus(View.FOCUS_DOWN)
         uiRevealed = false
         mainHandler.removeCallbacks(revealFallbackRunnable)
         mainHandler.postDelayed(revealFallbackRunnable, 5000L)
@@ -695,6 +756,13 @@ class MainActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(revealFallbackRunnable)
         emblemPulse?.cancel()
         emblemPulse = null
+        legacyImeLayoutListener?.let { listener ->
+            try {
+                window.decorView.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+            } catch (_: Exception) {
+            }
+        }
+        legacyImeLayoutListener = null
         val mod = bridgeModule
         bridgeModule = null
         if (mod != null) {

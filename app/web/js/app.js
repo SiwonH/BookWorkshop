@@ -887,6 +887,15 @@
     syncArrows();
   }
 
+  function isRestartableTextInput(el) {
+    if (!el || !el.tagName) return false;
+    const tag = String(el.tagName).toUpperCase();
+    if (tag === "TEXTAREA") return true;
+    if (tag !== "INPUT") return false;
+    const type = String(el.type || "text").toLowerCase();
+    return !["checkbox", "radio", "range", "button", "submit", "reset", "file", "hidden", "color", "date", "time"].includes(type);
+  }
+
   function isManuscriptFocusTarget(el) {
     if (!el) return false;
     if (el.id === "manuscriptEditor") return true;
@@ -1735,6 +1744,29 @@
         btn.textContent = "종료 중…";
       }
       await BW.api.callApi("skip_close_backup");
+    });
+
+    // Sync Android InputMethodManager on non-contenteditable text input focus
+    // (works around Chromium WebView keeping stale inputType=0x0 after initial/programmatic focus)
+    let androidImeRestartTimer = null;
+    document.addEventListener("focusin", (e) => {
+      if (BW.platform !== "android" || !isRestartableTextInput(e?.target)) return;
+      const target = e.target;
+      clearTimeout(androidImeRestartTimer);
+      androidImeRestartTimer = null;
+      requestAnimationFrame(() => {
+        clearTimeout(androidImeRestartTimer);
+        androidImeRestartTimer = setTimeout(() => {
+          androidImeRestartTimer = null;
+          if (document.activeElement === target && isRestartableTextInput(target)) {
+            BW.android?.restartInput?.();
+          }
+        }, 50);
+      });
+    });
+    document.addEventListener("focusout", () => {
+      clearTimeout(androidImeRestartTimer);
+      androidImeRestartTimer = null;
     });
 
     // Global keyboard shortcuts

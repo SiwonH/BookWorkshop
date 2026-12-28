@@ -264,8 +264,12 @@ const mockBoot = {
 };
 
 const errors = [];
+let restartInputCount = 0;
 function makeAndroidHost(targetBox) {
   return {
+    restartInput() {
+      restartInputCount += 1;
+    },
     invoke(reqId, method, argsJson) {
       invoked.push(method);
       let resp = { ok: true };
@@ -400,6 +404,25 @@ for (const rel of config.scripts) {
   sandbox.BW._onAndroidImeChanged(false);
   const kbdOpenClassRemoved = !bodyNode.classList.contains("kbd-open") && byId.mobileKbdBar.classList.contains("hidden");
 
+  // focusin on <input type="text"> triggers Android restartInput once; contenteditable does not
+  restartInputCount = 0;
+  byId.searchQueryInput.tagName = "INPUT";
+  byId.searchQueryInput.type = "text";
+  mockDocument.activeElement = byId.searchQueryInput;
+  for (const fn of docListeners["focusin"] || []) {
+    fn({ type: "focusin", target: byId.searchQueryInput });
+  }
+  await new Promise((r) => setTimeout(r, 80));
+  const restartInputOnTextInput = restartInputCount === 1;
+
+  byId.manuscriptEditor.tagName = "DIV";
+  mockDocument.activeElement = byId.manuscriptEditor;
+  for (const fn of docListeners["focusin"] || []) {
+    fn({ type: "focusin", target: byId.manuscriptEditor });
+  }
+  await new Promise((r) => setTimeout(r, 80));
+  const noRestartInputOnContentEditable = restartInputCount === 1;
+
   sandbox.BW.app.switchView("backup");
   const backReturnedFromBackup = sandbox.BW.app.handleAndroidBack();
   const backToWrite = sandbox.BW.state.activeView === "write";
@@ -451,6 +474,8 @@ for (const rel of config.scripts) {
     kbdLockedOn,
     kbdLockedOff,
     kbdOpenClassRemoved,
+    restartInputOnTextInput,
+    noRestartInputOnContentEditable,
     backReturnedFromBackup,
     backToWrite,
     backNothingLeft,
@@ -496,6 +521,8 @@ for (const rel of config.scripts) {
             self.assertTrue(data["kbdLockedOn"])
             self.assertTrue(data["kbdLockedOff"])
             self.assertTrue(data["kbdOpenClassRemoved"])
+            self.assertTrue(data["restartInputOnTextInput"])
+            self.assertTrue(data["noRestartInputOnContentEditable"])
             self.assertTrue(data["backReturnedFromBackup"])
             self.assertTrue(data["backToWrite"])
             self.assertFalse(data["backNothingLeft"])
@@ -537,7 +564,7 @@ for (const rel of config.scripts) {
         self.assertIn("BUNDLED_APP_VERSION", app_gradle)
         self.assertIn("ANDROID_VERSION_CODE", app_gradle)
         self.assertIn("debugKeystoreFile", app_gradle)
-        self.assertIn("val androidBuildVersionCode = 10", app_gradle)
+        self.assertIn("val androidBuildVersionCode = 11", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
 
@@ -548,6 +575,8 @@ for (const rel of config.scripts) {
         self.assertIn("bookworkshop", manifest_xml)
         self.assertIn("oauth-return", manifest_xml)
         self.assertIn("singleTop", manifest_xml)
+        self.assertIn("keyboard|keyboardHidden", manifest_xml)
+        self.assertIn("smallestScreenSize", manifest_xml)
 
         oauth_kt = (
             ANDROID_DIR / "app" / "src" / "main" / "java" / "com" / "bookworkshop" / "android" / "OAuthReturnActivity.kt"
@@ -570,6 +599,12 @@ for (const rel of config.scripts) {
         self.assertIn("onResume", main_kt)
         self.assertIn("ACTION_OAUTH_RETURN", main_kt)
         self.assertIn("syncGdriveAuthOnResume", main_kt)
+        self.assertIn("fun restartInput()", main_kt)
+        self.assertIn("imm?.restartInput", main_kt)
+        self.assertIn("removeView(loadingView)", main_kt)
+        self.assertIn("setSupportZoom(false)", main_kt)
+        self.assertIn("requestFocus(View.FOCUS_DOWN)", main_kt)
+        self.assertIn("setWebContentsDebuggingEnabled", main_kt)
 
         wf_yml = (ROOT_DIR / ".github" / "workflows" / "build-android.yml").read_text(encoding="utf-8")
         self.assertIn("CLIENT_SECRET_JSON", wf_yml)
