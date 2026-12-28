@@ -1502,37 +1502,6 @@
     showToast(`현재 씬에서 ${res.count}건 치환 (조사 자동 보정 ${res.adjusted_count}건)`, "success");
   }
 
-  function stripSingleLineNewlines(el) {
-    if (!el || typeof el.value !== "string") return;
-    if (/[\r\n]/.test(el.value)) {
-      el.value = el.value.replace(/[\r\n]+/g, "");
-    }
-  }
-
-  function bindSingleLineNewlineGuard(el) {
-    if (!el) return;
-    let composing = false;
-    el.addEventListener("compositionstart", () => {
-      composing = true;
-    });
-    el.addEventListener("compositionend", () => {
-      composing = false;
-      setTimeout(() => {
-        if (!composing) stripSingleLineNewlines(el);
-      }, 0);
-    });
-    el.addEventListener("input", (e) => {
-      if (
-        composing ||
-        e?.isComposing ||
-        String(e?.inputType || "").toLowerCase().includes("composition")
-      ) {
-        return;
-      }
-      stripSingleLineNewlines(el);
-    });
-  }
-
   async function openBookReplaceModal(prefillQuery = "", prefillReplace = "") {
     clearTimeout(editorState.bookSearchFocusTimer);
     editorState.bookSearchFocusTimer = null;
@@ -2301,10 +2270,7 @@
       clearTimeout(editorState.searchCommitTimer);
       editorState.searchCommitTimer = setTimeout(() => {
         editorState.searchCommitTimer = null;
-        if (!editorState.searchComposing) {
-          stripSingleLineNewlines(searchInput);
-          runSingleSearch(0);
-        }
+        if (!editorState.searchComposing) runSingleSearch(0);
       }, 0);
     });
     searchInput?.addEventListener("input", (e) => {
@@ -2315,22 +2281,20 @@
       ) {
         return;
       }
-      stripSingleLineNewlines(searchInput);
       runSingleSearch(0);
     });
     searchInput?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
-        e.preventDefault();
         if (e.isComposing || editorState.searchComposing) {
           clearTimeout(editorState.searchCommitTimer);
           editorState.searchCommitTimer = setTimeout(() => {
             editorState.searchCommitTimer = null;
             editorState.searchComposing = false;
-            stripSingleLineNewlines(searchInput);
             runSingleSearch(0);
           }, 30);
           return;
         }
+        e.preventDefault();
         if (($("searchQueryInput")?.value || "") !== editorState.lastSearchQuery) {
           runSingleSearch(0);
         } else {
@@ -2341,26 +2305,14 @@
         closeSearchBar();
       }
     });
-    const replaceInput = $("replaceQueryInput");
-    bindSingleLineNewlineGuard(replaceInput);
-    replaceInput?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
+    $("replaceQueryInput")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing) {
         e.preventDefault();
-        if (!e.isComposing) replaceCurrentSingle();
+        replaceCurrentSingle();
       } else if (e.key === "Escape") {
         e.preventDefault();
         closeSearchBar();
       }
-    });
-    const bookSearchInput = $("bookSearchInput");
-    const bookReplaceInput = $("bookReplaceInput");
-    bindSingleLineNewlineGuard(bookSearchInput);
-    bindSingleLineNewlineGuard(bookReplaceInput);
-    bookSearchInput?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") e.preventDefault();
-    });
-    bookReplaceInput?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") e.preventDefault();
     });
     $("searchJosaChk")?.addEventListener("change", () => runSingleSearch(0));
     $("searchCaseChk")?.addEventListener("change", () => runSingleSearch(0));

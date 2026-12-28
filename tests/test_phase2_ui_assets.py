@@ -667,13 +667,15 @@ vm.runInContext(bridgeCode, vm.createContext(sandbox), { filename: "bridge.js" }
         self.assertIsNotNone(vp_tag, "Expected viewport meta tag in index.html")
         self.assertNotIn("interactive-widget=resizes-content", vp_tag.group(0))
 
-        # All 4 search/replace fields must be single-line <textarea rows="1"> (bypass Samsung Keyboard <input> IME bug)
+        # All 4 search/replace fields must be plain <input type="text"> (no search/enterkeyhint/autocomplete=off)
         for field_id in ("searchQueryInput", "replaceQueryInput", "bookSearchInput", "bookReplaceInput"):
-            ta_tag = re.search(rf'<textarea[^>]*id="{field_id}"[^>]*>', html)
-            self.assertIsNotNone(ta_tag, f"Expected <textarea id=\"{field_id}\"> in index.html")
-            self.assertIn('rows="1"', ta_tag.group(0), f"#{field_id} must set rows=\"1\"")
-            self.assertIn("single-line-input", ta_tag.group(0), f"#{field_id} must have class single-line-input")
-            self.assertIsNone(re.search(rf'<input[^>]*id="{field_id}"', html), f"#{field_id} must not be <input>")
+            in_tag = re.search(rf'<input[^>]*id="{field_id}"[^>]*>', html)
+            self.assertIsNotNone(in_tag, f"Expected <input id=\"{field_id}\"> in index.html")
+            self.assertIn('type="text"', in_tag.group(0), f"#{field_id} must use type=\"text\"")
+            self.assertNotIn('type="search"', in_tag.group(0))
+            self.assertNotIn("enterkeyhint", in_tag.group(0))
+            self.assertNotIn('autocomplete="off"', in_tag.group(0))
+            self.assertIsNone(re.search(rf'<textarea[^>]*id="{field_id}"', html), f"#{field_id} must not be <textarea>")
 
         # Android search bar must stay permanently mounted in the render tree (no display: none)
         css = (WEB_DIR / "styles" / "layout.css").read_text(encoding="utf-8")
@@ -939,18 +941,16 @@ for (const rel of config.scripts) {
   editorFocusCount = 0;
   addRangeCount = 0;
 
-  // Simulate Korean IME compositionstart -> composing input ("ㅎ\n"): zero DOM mutations and no value mutation
+  // Simulate Korean IME compositionstart -> composing input ("ㅎ"): zero DOM mutations allowed
   await byId.searchQueryInput.dispatchEvent({ type: "compositionstart" });
-  byId.searchQueryInput.value = "ㅎ\n";
+  byId.searchQueryInput.value = "ㅎ";
   await byId.searchQueryInput.dispatchEvent({ type: "input", isComposing: true, inputType: "insertCompositionText" });
   const noRenderDuringComposition = editorRenderCount === 0;
-  const noNewlineStripDuringComposition = byId.searchQueryInput.value === "ㅎ\n";
 
-  // Commit Korean syllable ("하\n") -> newline stripped after compositionend, matches 3 hits
-  byId.searchQueryInput.value = "하\n";
+  // Commit Korean syllable ("하") -> matches inside "안녕하세요", "하늘에서", "하늘빛이" (3 hits)
+  byId.searchQueryInput.value = "하";
   await byId.searchQueryInput.dispatchEvent({ type: "compositionend" });
   await new Promise((r) => setTimeout(r, 20));
-  const newlineStrippedOnCommit = byId.searchQueryInput.value === "하";
   const partialMatchCount1 = byId.searchCountText.textContent === "1 / 3";
   const allMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit");
   const curMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
@@ -961,10 +961,9 @@ for (const rel of config.scripts) {
   const curMarks2 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
   const currentHighlight2 = curMarks2.length === 1 && curMarks2[0].dataset.searchIdx === "1";
 
-  // Clicking Next right after typing a fresh Korean query ("안녕\n") strips newline on input and lands on match 1, then match 2
-  byId.searchQueryInput.value = "안녕\n";
-  await byId.searchQueryInput.dispatchEvent({ type: "input", isComposing: false, inputType: "insertText" });
-  const newlineStrippedOnInput = byId.searchQueryInput.value === "안녕";
+  // Clicking Next right after typing a fresh Korean query ("안녕") lands on match 1, then match 2
+  byId.searchQueryInput.value = "안녕";
+  await byId.searchNextBtn.dispatchEvent({ type: "click" });
   const substringAnnyeongOk = byId.searchCountText.textContent === "1 / 2";
   await byId.searchNextBtn.dispatchEvent({ type: "click" });
   const nextAfterFreshQueryOk = byId.searchCountText.textContent === "2 / 2";
@@ -1062,9 +1061,6 @@ for (const rel of config.scripts) {
     androidOpenDelayedFocus,
     noRenderOnEmptyOpen,
     noRenderDuringComposition,
-    noNewlineStripDuringComposition,
-    newlineStrippedOnCommit,
-    newlineStrippedOnInput,
     androidBookReplaceNoSyncFocus,
     androidBookReplaceDelayedFocus,
     replaceHiddenInitially,

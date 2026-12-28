@@ -887,14 +887,22 @@
     syncArrows();
   }
 
+  function isManuscriptFocusTarget(el) {
+    if (!el) return false;
+    if (el.id === "manuscriptEditor") return true;
+    return Boolean(typeof el.closest === "function" && el.closest("#manuscriptEditor, .chapter-scene-editor"));
+  }
+
   function setMobileKeyboardOpen(isOpen) {
     const open = Boolean(isOpen);
-    document.body.classList.toggle("kbd-open", open);
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    const forManuscript = open && isManuscriptFocusTarget(active);
+    document.body.classList.toggle("kbd-open", forManuscript);
     const kbdBar = $("mobileKbdBar");
     if (kbdBar) {
-      kbdBar.classList.toggle("hidden", !open || document.body.classList.contains("focus-mode"));
+      kbdBar.classList.toggle("hidden", !forManuscript || document.body.classList.contains("focus-mode"));
     }
-    if (open) {
+    if (forManuscript) {
       closeMobileOverlays();
       requestAnimationFrame(() => BW.editor?.revealCaret?.());
       setTimeout(() => BW.editor?.revealCaret?.(), 140);

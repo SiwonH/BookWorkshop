@@ -110,7 +110,7 @@
         <!-- 찾기 및 바꾸기 바 -->
         <div class="search-bar hidden" id="searchBar">
           <div class="search-row search-row-main">
-            <textarea class="search-input single-line-input" id="searchQueryInput" rows="1" placeholder="현재 씬에서 찾기…"></textarea>
+            <input class="search-input" id="searchQueryInput" type="text" placeholder="현재 씬에서 찾기…">
             <span class="search-count" id="searchCountText">0 / 0</span>
             <button class="mini-btn search-nav-btn" id="searchPrevBtn" type="button" title="이전 일치 (Shift+Enter)" aria-label="이전 일치">▲</button>
             <button class="mini-btn search-nav-btn" id="searchNextBtn" type="button" title="다음 일치 (Enter)" aria-label="다음 일치">▼</button>
@@ -118,7 +118,7 @@
             <button class="mini-btn search-close-btn" id="searchCloseBtn" type="button" title="닫기 (Esc)" aria-label="검색 닫기">✕</button>
           </div>
           <div class="search-row search-row-replace hidden" id="searchReplaceRow">
-            <textarea class="search-input single-line-input" id="replaceQueryInput" rows="1" placeholder="바꿀 단어 (예: 하준)"></textarea>
+            <input class="search-input" id="replaceQueryInput" type="text" placeholder="바꿀 단어 (예: 하준)">
             <div class="search-replace-actions">
               <button class="mini-btn" id="replaceOneBtn" type="button">현재 바꾸기</button>
               <button class="mini-btn accent" id="replaceSceneBtn" type="button">모두 바꾸기</button>
@@ -723,8 +723,8 @@
     </div>
     <div class="modal-body">
       <div class="field-row">
-        <textarea class="field-input single-line-input" id="bookSearchInput" rows="1" style="flex:1;" placeholder="찾을 단어"></textarea>
-        <textarea class="field-input single-line-input" id="bookReplaceInput" rows="1" style="flex:1;" placeholder="바꿀 단어"></textarea>
+        <input class="field-input" id="bookSearchInput" type="text" style="flex:1;" placeholder="찾을 단어">
+        <input class="field-input" id="bookReplaceInput" type="text" style="flex:1;" placeholder="바꿀 단어">
         <button class="btn-secondary" id="bookSearchPreviewBtn" type="button">미리보기</button>
       </div>
       <div class="field-row">

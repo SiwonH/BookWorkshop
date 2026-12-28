@@ -550,17 +550,6 @@ body.focus-mode .editor-header {
   min-width: 0;
 }
 .search-input:focus { outline: none; border-color: var(--accent); }
-textarea.single-line-input {
-  resize: none;
-  overflow: hidden;
-  white-space: nowrap;
-  line-height: 28px;
-  padding-top: 0;
-  padding-bottom: 0;
-}
-textarea.field-input.single-line-input {
-  line-height: 32px;
-}
 .search-opt {
   display: inline-flex;
   align-items: center;
@@ -1536,7 +1525,6 @@ body.platform-android .search-row-main .search-input {
   min-width: 0;
   flex: 1;
   height: 32px;
-  line-height: 30px;
   font-size: 13px;
 }
 body.platform-android .search-bar .mini-btn {
@@ -1549,7 +1537,6 @@ body.platform-android .search-row-replace .search-input {
   min-width: 120px;
   flex: 1 1 100%;
   height: 32px;
-  line-height: 30px;
   font-size: 13px;
 }
 body.platform-android .editor-scroll {
@@ -1979,7 +1966,6 @@ body.platform-android.focus-mode .toast-stack {
     min-width: 0;
     flex: 1;
     height: 32px;
-    line-height: 30px;
     font-size: 13px;
   }
   .search-bar .mini-btn {
@@ -1992,7 +1978,6 @@ body.platform-android.focus-mode .toast-stack {
     min-width: 120px;
     flex: 1 1 100%;
     height: 32px;
-    line-height: 30px;
     font-size: 13px;
   }
   .editor-scroll {

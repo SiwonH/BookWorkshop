@@ -376,6 +376,17 @@ for (const rel of config.scripts) {
   const backExitedFocus = sandbox.BW.app.handleAndroidBack();
   const focusOff = !bodyNode.classList.contains("focus-mode") && byId.mobileFocusExitBtn.classList.contains("hidden");
 
+  // Non-manuscript inputs (search/modals/side-sheet inputs) must NOT trigger kbd-open or closeMobileOverlays
+  mockDocument.activeElement = byId.searchQueryInput;
+  byId.workspace.classList.add("overlay-right");
+  sandbox.BW._onAndroidImeChanged(true);
+  const nonManuscriptIgnoredKbd =
+    !bodyNode.classList.contains("kbd-open") &&
+    byId.mobileKbdBar.classList.contains("hidden") &&
+    byId.workspace.classList.contains("overlay-right");
+  byId.workspace.classList.remove("overlay-right");
+
+  mockDocument.activeElement = byId.manuscriptEditor;
   sandbox.BW._onAndroidImeChanged(true);
   const kbdOpenClassAdded = bodyNode.classList.contains("kbd-open") && !byId.mobileKbdBar.classList.contains("hidden");
   await byId.kbdLockBtn.dispatchEvent({ type: "click" });
@@ -435,6 +446,7 @@ for (const rel of config.scripts) {
     focusOn,
     backExitedFocus,
     focusOff,
+    nonManuscriptIgnoredKbd,
     kbdOpenClassAdded,
     kbdLockedOn,
     kbdLockedOff,
@@ -479,6 +491,7 @@ for (const rel of config.scripts) {
             self.assertTrue(data["focusOn"])
             self.assertTrue(data["backExitedFocus"])
             self.assertTrue(data["focusOff"])
+            self.assertTrue(data["nonManuscriptIgnoredKbd"])
             self.assertTrue(data["kbdOpenClassAdded"])
             self.assertTrue(data["kbdLockedOn"])
             self.assertTrue(data["kbdLockedOff"])
