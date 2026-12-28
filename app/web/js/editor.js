@@ -27,6 +27,7 @@
     searchComposing: false,
     searchCommitTimer: null,
     searchFocusTimer: null,
+    bookSearchFocusTimer: null,
     lastSearchQuery: "",
     openSceneGen: 0,
     activeChapterEditor: null, // used when cursor is inside continuous chapter view
@@ -1501,11 +1502,55 @@
     showToast(`현재 씬에서 ${res.count}건 치환 (조사 자동 보정 ${res.adjusted_count}건)`, "success");
   }
 
+  function stripSingleLineNewlines(el) {
+    if (!el || typeof el.value !== "string") return;
+    if (/[\r\n]/.test(el.value)) {
+      el.value = el.value.replace(/[\r\n]+/g, "");
+    }
+  }
+
+  function bindSingleLineNewlineGuard(el) {
+    if (!el) return;
+    let composing = false;
+    el.addEventListener("compositionstart", () => {
+      composing = true;
+    });
+    el.addEventListener("compositionend", () => {
+      composing = false;
+      setTimeout(() => {
+        if (!composing) stripSingleLineNewlines(el);
+      }, 0);
+    });
+    el.addEventListener("input", (e) => {
+      if (
+        composing ||
+        e?.isComposing ||
+        String(e?.inputType || "").toLowerCase().includes("composition")
+      ) {
+        return;
+      }
+      stripSingleLineNewlines(el);
+    });
+  }
+
   async function openBookReplaceModal(prefillQuery = "", prefillReplace = "") {
+    clearTimeout(editorState.bookSearchFocusTimer);
+    editorState.bookSearchFocusTimer = null;
     $("bookSearchInput").value = prefillQuery || $("searchQueryInput")?.value || "";
     $("bookReplaceInput").value = prefillReplace || $("replaceQueryInput")?.value || "";
     $("bookReplacePreviewList").innerHTML = '<div style="font-size:13px; color:var(--muted);">미리보기 버튼을 눌러 책 전체에서 검색하세요.</div>';
     $("bookReplaceModal")?.classList.remove("hidden");
+    const target = $("bookSearchInput");
+    if (document.body?.classList?.contains("platform-android")) {
+      editorState.bookSearchFocusTimer = setTimeout(() => {
+        editorState.bookSearchFocusTimer = null;
+        if (!$("bookReplaceModal")?.classList?.contains("hidden")) {
+          target?.focus?.();
+        }
+      }, 50);
+    } else {
+      target?.focus?.();
+    }
   }
 
   function clearScene(message = "열린 씬이 없습니다.") {
@@ -2256,7 +2301,10 @@
       clearTimeout(editorState.searchCommitTimer);
       editorState.searchCommitTimer = setTimeout(() => {
         editorState.searchCommitTimer = null;
-        if (!editorState.searchComposing) runSingleSearch(0);
+        if (!editorState.searchComposing) {
+          stripSingleLineNewlines(searchInput);
+          runSingleSearch(0);
+        }
       }, 0);
     });
     searchInput?.addEventListener("input", (e) => {
@@ -2267,20 +2315,22 @@
       ) {
         return;
       }
+      stripSingleLineNewlines(searchInput);
       runSingleSearch(0);
     });
     searchInput?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") {
+        e.preventDefault();
         if (e.isComposing || editorState.searchComposing) {
           clearTimeout(editorState.searchCommitTimer);
           editorState.searchCommitTimer = setTimeout(() => {
             editorState.searchCommitTimer = null;
             editorState.searchComposing = false;
+            stripSingleLineNewlines(searchInput);
             runSingleSearch(0);
           }, 30);
           return;
         }
-        e.preventDefault();
         if (($("searchQueryInput")?.value || "") !== editorState.lastSearchQuery) {
           runSingleSearch(0);
         } else {
@@ -2291,14 +2341,26 @@
         closeSearchBar();
       }
     });
-    $("replaceQueryInput")?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
+    const replaceInput = $("replaceQueryInput");
+    bindSingleLineNewlineGuard(replaceInput);
+    replaceInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
         e.preventDefault();
-        replaceCurrentSingle();
+        if (!e.isComposing) replaceCurrentSingle();
       } else if (e.key === "Escape") {
         e.preventDefault();
         closeSearchBar();
       }
+    });
+    const bookSearchInput = $("bookSearchInput");
+    const bookReplaceInput = $("bookReplaceInput");
+    bindSingleLineNewlineGuard(bookSearchInput);
+    bindSingleLineNewlineGuard(bookReplaceInput);
+    bookSearchInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") e.preventDefault();
+    });
+    bookReplaceInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") e.preventDefault();
     });
     $("searchJosaChk")?.addEventListener("change", () => runSingleSearch(0));
     $("searchCaseChk")?.addEventListener("change", () => runSingleSearch(0));

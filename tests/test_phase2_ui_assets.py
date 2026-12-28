@@ -662,12 +662,18 @@ vm.runInContext(bridgeCode, vm.createContext(sandbox), { filename: "bridge.js" }
         self.assertNotIn("checked", josa_tag.group(0), "#searchJosaChk must default to unchecked")
         self.assertIn('id="searchToggleReplaceBtn"', html)
         self.assertIn('id="searchReplaceRow"', html)
-        q_tag = re.search(r'<input[^>]*id="searchQueryInput"[^>]*>', html)
-        self.assertIsNotNone(q_tag, "Expected #searchQueryInput in index.html")
-        self.assertIn('type="text"', q_tag.group(0), "#searchQueryInput must use type=text for Android Korean IME")
-        self.assertNotIn('type="search"', q_tag.group(0))
-        self.assertNotIn("enterkeyhint", q_tag.group(0))
-        self.assertNotIn('autocomplete="off"', q_tag.group(0))
+        # Viewport meta must not force interactive-widget=resizes-content (conflicts with adjustResize + setPadding)
+        vp_tag = re.search(r'<meta[^>]*name="viewport"[^>]*>', html)
+        self.assertIsNotNone(vp_tag, "Expected viewport meta tag in index.html")
+        self.assertNotIn("interactive-widget=resizes-content", vp_tag.group(0))
+
+        # All 4 search/replace fields must be single-line <textarea rows="1"> (bypass Samsung Keyboard <input> IME bug)
+        for field_id in ("searchQueryInput", "replaceQueryInput", "bookSearchInput", "bookReplaceInput"):
+            ta_tag = re.search(rf'<textarea[^>]*id="{field_id}"[^>]*>', html)
+            self.assertIsNotNone(ta_tag, f"Expected <textarea id=\"{field_id}\"> in index.html")
+            self.assertIn('rows="1"', ta_tag.group(0), f"#{field_id} must set rows=\"1\"")
+            self.assertIn("single-line-input", ta_tag.group(0), f"#{field_id} must have class single-line-input")
+            self.assertIsNone(re.search(rf'<input[^>]*id="{field_id}"', html), f"#{field_id} must not be <input>")
 
         # Android search bar must stay permanently mounted in the render tree (no display: none)
         css = (WEB_DIR / "styles" / "layout.css").read_text(encoding="utf-8")
@@ -826,10 +832,12 @@ let addRangeCount = 0;
 let searchInputFocusCount = 0;
 let searchInputBlurCount = 0;
 let replaceInputFocusCount = 0;
+let bookSearchInputFocusCount = 0;
 byId.manuscriptEditor.focus = () => { editorFocusCount += 1; };
 byId.searchQueryInput.focus = () => { searchInputFocusCount += 1; };
 byId.searchQueryInput.blur = () => { searchInputBlurCount += 1; };
 byId.replaceQueryInput.focus = () => { replaceInputFocusCount += 1; };
+byId.bookSearchInput.focus = () => { bookSearchInputFocusCount += 1; };
 const origReplaceChildren = byId.manuscriptEditor.replaceChildren.bind(byId.manuscriptEditor);
 byId.manuscriptEditor.replaceChildren = (...ns) => { editorRenderCount += 1; return origReplaceChildren(...ns); };
 
@@ -931,16 +939,18 @@ for (const rel of config.scripts) {
   editorFocusCount = 0;
   addRangeCount = 0;
 
-  // Simulate Korean IME compositionstart -> composing input ("ㅎ"): zero DOM mutations allowed
+  // Simulate Korean IME compositionstart -> composing input ("ㅎ\n"): zero DOM mutations and no value mutation
   await byId.searchQueryInput.dispatchEvent({ type: "compositionstart" });
-  byId.searchQueryInput.value = "ㅎ";
+  byId.searchQueryInput.value = "ㅎ\n";
   await byId.searchQueryInput.dispatchEvent({ type: "input", isComposing: true, inputType: "insertCompositionText" });
   const noRenderDuringComposition = editorRenderCount === 0;
+  const noNewlineStripDuringComposition = byId.searchQueryInput.value === "ㅎ\n";
 
-  // Commit Korean syllable ("하") -> matches inside "안녕하세요", "하늘에서", "하늘빛이" (3 hits)
-  byId.searchQueryInput.value = "하";
+  // Commit Korean syllable ("하\n") -> newline stripped after compositionend, matches 3 hits
+  byId.searchQueryInput.value = "하\n";
   await byId.searchQueryInput.dispatchEvent({ type: "compositionend" });
   await new Promise((r) => setTimeout(r, 20));
+  const newlineStrippedOnCommit = byId.searchQueryInput.value === "하";
   const partialMatchCount1 = byId.searchCountText.textContent === "1 / 3";
   const allMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit");
   const curMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
@@ -951,13 +961,22 @@ for (const rel of config.scripts) {
   const curMarks2 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
   const currentHighlight2 = curMarks2.length === 1 && curMarks2[0].dataset.searchIdx === "1";
 
-  // Clicking Next right after typing a fresh Korean query ("안녕") lands on match 1, then match 2
-  byId.searchQueryInput.value = "안녕";
-  await byId.searchNextBtn.dispatchEvent({ type: "click" });
+  // Clicking Next right after typing a fresh Korean query ("안녕\n") strips newline on input and lands on match 1, then match 2
+  byId.searchQueryInput.value = "안녕\n";
+  await byId.searchQueryInput.dispatchEvent({ type: "input", isComposing: false, inputType: "insertText" });
+  const newlineStrippedOnInput = byId.searchQueryInput.value === "안녕";
   const substringAnnyeongOk = byId.searchCountText.textContent === "1 / 2";
   await byId.searchNextBtn.dispatchEvent({ type: "click" });
   const nextAfterFreshQueryOk = byId.searchCountText.textContent === "2 / 2";
   const noFocusStealOrSelection = editorFocusCount === 0 && addRangeCount === 0;
+
+  // openBookReplaceModal delays focus on #bookSearchInput by 50ms on Android
+  bookSearchInputFocusCount = 0;
+  await sandbox.BW.editor.openBookReplaceModal();
+  const androidBookReplaceNoSyncFocus = bookSearchInputFocusCount === 0;
+  await new Promise((r) => setTimeout(r, 75));
+  const androidBookReplaceDelayedFocus = bookSearchInputFocusCount === 1;
+  byId.bookReplaceModal.classList.add("hidden");
 
   // Replace toggle expands #searchReplaceRow with 50ms-delayed focus on Android
   replaceInputFocusCount = 0;
@@ -1043,6 +1062,11 @@ for (const rel of config.scripts) {
     androidOpenDelayedFocus,
     noRenderOnEmptyOpen,
     noRenderDuringComposition,
+    noNewlineStripDuringComposition,
+    newlineStrippedOnCommit,
+    newlineStrippedOnInput,
+    androidBookReplaceNoSyncFocus,
+    androidBookReplaceDelayedFocus,
     replaceHiddenInitially,
     partialMatchCount1,
     currentHighlight1,
