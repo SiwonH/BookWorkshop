@@ -85,7 +85,7 @@
           <div class="editor-tools">
             <button class="tool-btn" id="findBtn" type="button" title="찾기 및 바꾸기 (Ctrl+F / Ctrl+H)" aria-label="찾기 및 바꾸기">🔍</button>
             <button class="tool-btn mobile-only" id="mobileInspBtn" type="button" title="통계 · 메모 · 서랍" aria-label="통계 · 메모 · 서랍">📝</button>
-            <button class="tool-btn" id="lockModeBtn" type="button" title="원고 잠금 (Alt+L)" aria-label="원고 잠금">🔓</button>
+            <button class="tool-btn locked-active" id="lockModeBtn" type="button" title="읽기 전용 (클릭하여 잠금 해제 · Alt+L)" aria-label="원고 잠금">🔒</button>
             <button class="tool-btn" id="replayBtn" type="button" title="되돌리기 · 타임랩스" aria-label="되돌리기 · 타임랩스">🕒</button>
             <button class="tool-btn" id="focusModeBtn" type="button" title="집중 모드 (Ctrl+Shift+F)" aria-label="집중 모드">⛶</button>
             <button class="tool-btn" id="moreBtn" type="button" title="더보기" aria-label="더보기">⋯</button>
@@ -132,7 +132,7 @@
             <span class="edit-lock-icon" id="editLockBannerIcon">🔒</span>
             <span class="edit-lock-text" id="editLockBannerText">읽기 전용 모드 · 잠금을 해제하면 집필을 시작할 수 있습니다.</span>
           </div>
-          <button class="btn-primary edit-lock-action-btn" id="editLockActionBtn" type="button">🔓 잠금 풀고 집필 시작</button>
+          <button class="mini-btn edit-lock-action-btn" id="editLockActionBtn" type="button">이어 쓰기</button>
         </div>
 
         <!-- 작업 중 장기 연결 끊김 경고 배너 -->
@@ -1031,7 +1031,6 @@
 <button class="mobile-focus-exit mobile-only hidden" id="mobileFocusExitBtn" type="button" title="집중 모드 해제">
   <span>⛶</span><span>나가기</span>
 </button>
-<button class="mobile-unlock-fab mobile-only hidden" id="mobileUnlockFab" type="button">🔓 잠금 해제</button>
 <div class="mobile-dim mobile-only hidden" id="mobileDim"></div>
 
 <!-- 토스트 -->

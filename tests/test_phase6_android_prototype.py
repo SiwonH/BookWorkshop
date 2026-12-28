@@ -378,14 +378,14 @@ for (const rel of config.scripts) {
 
   sandbox.BW._onAndroidImeChanged(true);
   const kbdOpenClassAdded = bodyNode.classList.contains("kbd-open") && !byId.mobileKbdBar.classList.contains("hidden");
+  await byId.kbdLockBtn.dispatchEvent({ type: "click" });
+  const kbdLockedOff = !sandbox.BW.editor.isManuscriptLocked();
   await byId.kbdQuoteBtn.dispatchEvent({ type: "click" });
   await byId.kbdDashBtn.dispatchEvent({ type: "click" });
   await byId.kbdIndentBtn.dispatchEvent({ type: "click" });
   await byId.kbdUndoBtn.dispatchEvent({ type: "click" });
   await byId.kbdLockBtn.dispatchEvent({ type: "click" });
   const kbdLockedOn = sandbox.BW.editor.isManuscriptLocked();
-  await byId.kbdLockBtn.dispatchEvent({ type: "click" });
-  const kbdLockedOff = !sandbox.BW.editor.isManuscriptLocked();
   sandbox.BW._onAndroidImeChanged(false);
   const kbdOpenClassRemoved = !bodyNode.classList.contains("kbd-open") && byId.mobileKbdBar.classList.contains("hidden");
 

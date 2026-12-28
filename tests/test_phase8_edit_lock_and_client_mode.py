@@ -263,6 +263,11 @@ class TestPhase8EditLockAndRemoteProxy(unittest.TestCase):
                 srv.stop()
 
     def test_android_main_activity_local_ui_only(self) -> None:
+        self.assertNotIn("mobileUnlockFab", (WEB_DIR / "index.html").read_text(encoding="utf-8"))
+        layout_css = (WEB_DIR / "styles" / "layout.css").read_text(encoding="utf-8")
+        self.assertNotIn("body.platform-android #lockModeBtn", layout_css)
+        self.assertNotIn("mobile-unlock-fab", layout_css)
+
         src = ANDROID_MAIN_KT.read_text(encoding="utf-8")
         # Must always boot local Chaquopy Python + local WebView UI
         for required in (
@@ -648,7 +653,10 @@ for (const rel of config.scripts) {
   sandbox.BW.ui.confirmDialog = async () => true;
   await byId.switchLocalModeBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setTimeout(r, 60));
-  const liveSwitchedLocal = sandbox.BW.state.remoteMode === false;
+  const localStartsLocked = byId.manuscriptEditor.contentEditable === "false" && byId.editLockBanner.classList.contains("hidden");
+  await byId.lockModeBtn.dispatchEvent({ type: "click" });
+  const localUnlockedViaHeader = byId.manuscriptEditor.contentEditable === "true";
+  const liveSwitchedLocal = sandbox.BW.state.remoteMode === false && localStartsLocked && localUnlockedViaHeader;
 
   // 7. Sequential retry & stale-retry discard when switching to local mode mid-flight
   srv.mode = "unreachable";
@@ -1108,13 +1116,15 @@ for (const rel of config.scripts) {
   const shownWhenOnline = !byId.serverAvailableBanner.classList.contains("hidden");
   const backupBtnHiddenInitially = byId.serverAvailableBackupSwitchBtn.classList.contains("hidden");
 
-  // 4. Local edit marks unbacked changes -> backup+switch button appears
+  // 4. Local edit marks unbacked changes -> backup+switch button appears (unlock first since local starts locked!)
+  const localStartsLocked = byId.manuscriptEditor.contentEditable === "false" && byId.editLockBanner.classList.contains("hidden");
+  await byId.lockModeBtn.dispatchEvent({ type: "click" });
   const lineDiv = mockDoc.createElement("div");
   lineDiv.textContent = "1화 로컬 원고 수정";
   byId.manuscriptEditor.replaceChildren(lineDiv);
   await byId.manuscriptEditor.dispatchEvent({ type: "input" });
   await new Promise((r) => setTimeout(r, 50));
-  const backupBtnShownAfterEdit = sandbox.BW.state.localHasUnbackedChanges === true && !byId.serverAvailableBackupSwitchBtn.classList.contains("hidden");
+  const backupBtnShownAfterEdit = localStartsLocked && sandbox.BW.state.localHasUnbackedChanges === true && !byId.serverAvailableBackupSwitchBtn.classList.contains("hidden");
 
   // 5. Session dismiss hides banner without muting permanently
   await byId.serverAvailableDismissBtn.dispatchEvent({ type: "click" });

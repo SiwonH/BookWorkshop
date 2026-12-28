@@ -493,9 +493,9 @@ function setEditorText(txt) {
   await new Promise((r) => setTimeout(r, 100));
 
   const platformDesktop = sandbox.BW.platform === "desktop" && sandbox.BW.state.remoteMode === true;
-  const startsLocked = byId.manuscriptEditor.contentEditable === "false" && !byId.editLockBanner.classList.contains("hidden");
+  const startsLocked = byId.manuscriptEditor.contentEditable === "false" && byId.editLockBanner.classList.contains("hidden");
 
-  await byId.editLockActionBtn.dispatchEvent({ type: "click" });
+  await byId.lockModeBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setTimeout(r, 80));
   const unlockedAfterClick = byId.manuscriptEditor.contentEditable === "true";
 

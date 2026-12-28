@@ -459,9 +459,9 @@ body.focus-mode .editor-header {
   color: var(--accent);
 }
 .tool-btn.locked-active {
-  background: var(--danger-soft);
-  border-color: var(--danger);
-  color: var(--danger);
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--muted);
 }
 
 .more-menu {
@@ -1437,7 +1437,6 @@ body.platform-android .editor-header .tool-btn {
   align-items: center;
   justify-content: center;
 }
-body.platform-android #lockModeBtn,
 body.platform-android #replayBtn {
   display: none !important;
 }
@@ -1852,7 +1851,6 @@ body.platform-android.focus-mode .toast-stack {
     align-items: center;
     justify-content: center;
   }
-  #lockModeBtn,
   #replayBtn {
     display: none !important;
   }
@@ -2246,49 +2244,45 @@ body.platform-web #startupPublicPcLabel {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 9px 16px;
+  gap: 10px;
+  padding: 6px 14px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--line);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
   flex-shrink: 0;
   z-index: 25;
 }
 .edit-lock-banner.is-warning {
-  background: rgba(217, 119, 6, 0.12);
-  border-bottom-color: rgba(217, 119, 6, 0.45);
+  background: rgba(217, 119, 6, 0.10);
+  border-bottom-color: rgba(217, 119, 6, 0.38);
 }
 .edit-lock-banner.is-waiting {
   background: var(--accent-soft);
-  border-bottom-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-}
-.edit-lock-banner.is-offline {
-  background: rgba(217, 119, 6, 0.08);
-  border-bottom-color: var(--warn);
+  border-bottom-color: color-mix(in srgb, var(--accent) 40%, var(--line));
 }
 .edit-lock-banner-info {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
   flex: 1;
 }
 .edit-lock-icon {
-  font-size: 15px;
+  font-size: 13.5px;
   flex-shrink: 0;
 }
 .edit-lock-text {
-  line-height: 1.4;
+  line-height: 1.35;
   font-weight: 600;
   word-break: keep-all;
 }
 .edit-lock-action-btn {
-  min-height: 36px;
-  padding: 0 16px;
+  min-height: 28px;
+  padding: 0 11px;
   border-radius: 999px;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -2296,35 +2290,16 @@ body.platform-web #startupPublicPcLabel {
   opacity: 0.7;
   cursor: wait;
 }
-.mobile-unlock-fab {
-  position: fixed;
-  right: 16px;
-  bottom: 72px;
-  z-index: 62;
-  min-height: 44px;
-  padding: 0 18px;
-  border: none;
-  border-radius: 999px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 14px;
-  font-weight: 700;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
-  cursor: pointer;
-}
-body.focus-mode .mobile-unlock-fab {
-  bottom: 20px;
-}
 @media (max-width: 720px) {
   .edit-lock-banner {
-    flex-direction: column;
-    align-items: stretch;
+    flex-direction: row;
+    align-items: center;
     gap: 8px;
-    padding: 10px 12px;
+    padding: 6px 12px;
   }
   .edit-lock-action-btn {
-    width: 100%;
-    min-height: 42px;
+    width: auto;
+    min-height: 30px;
   }
 }
 

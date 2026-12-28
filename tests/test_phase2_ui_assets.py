@@ -426,10 +426,11 @@ for (const rel of config.scripts) {
   await byId.focusModeBtn.dispatchEvent({ type: "click" });
   const focusOn = bodyNode.classList.contains("focus-mode");
 
-  await byId.lockModeBtn.dispatchEvent({ type: "click" });
-  const lockOn = byId.lockModeBtn.classList.contains("locked-active") && byId.manuscriptEditor.contentEditable === "false";
+  const lockStartOn = byId.lockModeBtn.classList.contains("locked-active") && byId.manuscriptEditor.contentEditable === "false";
   await byId.lockModeBtn.dispatchEvent({ type: "click" });
   const lockOff = !byId.lockModeBtn.classList.contains("locked-active") && byId.manuscriptEditor.contentEditable === "true";
+  await byId.lockModeBtn.dispatchEvent({ type: "click" });
+  const lockOn = lockStartOn && byId.lockModeBtn.classList.contains("locked-active") && byId.manuscriptEditor.contentEditable === "false";
   const autoIndentOn = documentElement.style.props["--auto-indent"] === "1";
 
   byId.addPartBtn.dispatchEvent({ type: "click" });

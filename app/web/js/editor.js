@@ -19,7 +19,7 @@
     fileCheckTimer: null,
     isComposing: false,
     activeMacro: null,
-    manuscriptLocked: false,
+    manuscriptLocked: true,
     undoStack: [],
     redoStack: [],
     searchMatches: [],
@@ -135,11 +135,24 @@
     }, tickMs);
   }
 
-  function ensureWebDefaultLock() {
-    if (isWebMode() && !editorState.lockInitialized) {
+  function ensureDefaultLock() {
+    if (!editorState.lockInitialized) {
       editorState.manuscriptLocked = true;
       editorState.lockInitialized = true;
     }
+  }
+
+  function resetLockForBootstrap() {
+    stopEditLockHeartbeat();
+    stopHandoverPoll();
+    editorState.handoverWaiting = false;
+    editorState.offlineUnlocked = false;
+    editorState.lockEpoch = 0;
+    editorState.lockInfo = null;
+    editorState.manuscriptLocked = true;
+    editorState.lockInitialized = true;
+    syncManuscriptLockDom();
+    renderEditLockUi();
   }
 
   function stopEditLockHeartbeat() {
@@ -168,6 +181,7 @@
     const btn = $("lockModeBtn");
     if (btn) {
       btn.textContent = locked ? "🔒" : "🔓";
+      btn.title = locked ? "읽기 전용 (클릭하여 잠금 해제 · Alt+L)" : "원고 잠금 (Alt+L)";
       btn.classList.toggle("locked-active", locked);
     }
     const kbdLockBtn = $("kbdLockBtn");
@@ -184,51 +198,36 @@
     const iconEl = $("editLockBannerIcon");
     const textEl = $("editLockBannerText");
     const actionBtn = $("editLockActionBtn");
-    const fab = $("mobileUnlockFab");
 
-    if (!isWebMode() || !locked) {
+    const info = editorState.lockInfo || {};
+    const showRemoteNotice = Boolean(
+      isWebMode() && locked && (editorState.handoverWaiting || info.locked_by_other)
+    );
+    if (!showRemoteNotice) {
       banner?.classList.add("hidden");
-      fab?.classList.add("hidden");
       return;
     }
 
-    const info = editorState.lockInfo || {};
-    const isOffline = Boolean(info.offline || (typeof navigator !== "undefined" && navigator.onLine === false));
     if (banner) {
       banner.classList.remove("hidden", "is-warning", "is-waiting", "is-offline");
     }
     if (editorState.handoverWaiting) {
       banner?.classList.add("is-waiting");
       if (iconEl) iconEl.textContent = "⏳";
-      if (textEl) textEl.textContent = `${info.holder_label || "이전 장치"}의 마지막 작업본을 서버로 가져오는 중…`;
+      if (textEl) textEl.textContent = `${info.holder_label || "이전 장치"}의 마지막 작업본을 가져오는 중…`;
       if (actionBtn) {
         actionBtn.disabled = true;
         actionBtn.textContent = "가져오는 중…";
       }
-      fab?.classList.add("hidden");
       return;
     }
 
-    if (actionBtn) actionBtn.disabled = false;
-    fab?.classList.remove("hidden");
-
-    if (isOffline) {
-      banner?.classList.add("is-offline");
-      if (iconEl) iconEl.textContent = "📡";
-      if (textEl) textEl.textContent = "오프라인 모드 · 잠금을 풀면 기기에 보관 후 연결 시 자동 동기화됩니다.";
-      if (actionBtn) actionBtn.textContent = "🔓 오프라인 집필 시작";
-      if (fab) fab.textContent = "🔓 오프라인 해제";
-    } else if (info.locked_by_other) {
-      banner?.classList.add("is-warning");
-      if (iconEl) iconEl.textContent = "⚠️";
-      if (textEl) textEl.textContent = `${info.holder_label || "다른 장치"}에서 잠금 해제(집필) 중입니다.`;
-      if (actionBtn) actionBtn.textContent = "🔓 여기서 이어 쓰기";
-      if (fab) fab.textContent = "🔓 이어 쓰기";
-    } else {
-      if (iconEl) iconEl.textContent = "🔒";
-      if (textEl) textEl.textContent = "읽기 전용 모드 · 잠금을 풀고 집필을 시작하세요 (Alt+L)";
-      if (actionBtn) actionBtn.textContent = "🔓 잠금 풀고 집필 시작";
-      if (fab) fab.textContent = "🔓 잠금 해제";
+    banner?.classList.add("is-warning");
+    if (iconEl) iconEl.textContent = "⚠️";
+    if (textEl) textEl.textContent = `${info.holder_label || "다른 기기"}에서 집필 중입니다.`;
+    if (actionBtn) {
+      actionBtn.disabled = false;
+      actionBtn.textContent = "이어 쓰기";
     }
   }
 
@@ -237,7 +236,7 @@
       renderEditLockUi();
       return null;
     }
-    ensureWebDefaultLock();
+    ensureDefaultLock();
     const cid = BW.device?.getId?.() || "";
     let info = prefetched && typeof prefetched === "object" ? prefetched : null;
     if (!info) {
@@ -343,7 +342,7 @@
 
   async function requestUnlockWithHandover() {
     if (editorState.handoverWaiting) return;
-    ensureWebDefaultLock();
+    ensureDefaultLock();
     if (!isWebMode()) {
       editorState.manuscriptLocked = false;
       syncManuscriptLockDom();
@@ -1255,8 +1254,8 @@
   }
 
   function toggleManuscriptLock() {
+    ensureDefaultLock();
     if (isWebMode()) {
-      ensureWebDefaultLock();
       if (editorState.manuscriptLocked) {
         requestUnlockWithHandover();
       } else {
@@ -1463,7 +1462,7 @@
   // ---------------- Open Single Scene ----------------
   async function openScene(sceneId, options = {}) {
     if (!sceneId) return;
-    ensureWebDefaultLock();
+    ensureDefaultLock();
     if (BW.state.activeChapterContinuousId || (editorState.sceneId && editorState.sceneId !== sceneId && !isWebMode())) {
       await flushCurrent();
     } else if (editorState.sceneId && editorState.sceneId !== sceneId && isWebMode()) {
@@ -2025,7 +2024,6 @@
 
     $("lockModeBtn")?.addEventListener("click", toggleManuscriptLock);
     $("editLockActionBtn")?.addEventListener("click", toggleManuscriptLock);
-    $("mobileUnlockFab")?.addEventListener("click", toggleManuscriptLock);
 
     // Search bar buttons
     $("findBtn")?.addEventListener("click", () => {
@@ -2347,6 +2345,7 @@
     isContinuousMode: () => Boolean(BW.state.activeChapterContinuousId),
     getActiveContinuousSceneId: () => editorState.activeChapterEditor?.sceneId || null,
     toggleManuscriptLock,
+    resetLockForBootstrap,
     isManuscriptLocked: () => Boolean(editorState.manuscriptLocked),
     undo: () => undoLastEdit(true),
     adjustIndent,

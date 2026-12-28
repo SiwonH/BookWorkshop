@@ -239,6 +239,7 @@
     for (const sc of data.book?.hold_scenes || []) {
       allIds.add(sc.id);
     }
+    BW.editor?.resetLockForBootstrap?.();
     const initialSceneId = lastId && allIds.has(lastId) ? lastId : firstSceneId;
     if (initialSceneId) {
       await BW.editor.openScene(initialSceneId);
