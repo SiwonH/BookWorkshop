@@ -48,7 +48,7 @@ class TestPhase2UIAssets(unittest.TestCase):
     def test_no_excluded_webnovel_or_manuscript_paper_terms(self) -> None:
         forbidden = ["200자 원고지", "원고지", "노벨피아"]
         for path in WEB_DIR.rglob("*"):
-            if not path.is_file():
+            if not path.is_file() or path.suffix.lower() in {".png", ".ico", ".jpg", ".jpeg", ".webp", ".woff", ".woff2"}:
                 continue
             text = path.read_text(encoding="utf-8")
             for term in forbidden:

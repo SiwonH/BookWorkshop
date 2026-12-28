@@ -280,9 +280,9 @@ class WorkshopAPI:
 
     def current_window_title(self, book_title: str | None = None) -> str:
         prefix = (
-            "[공용 PC 임시 모드] BookWorkshop"
+            "[공용 PC 임시 모드] Leonor"
             if self.app_mode == "guest"
-            else ("[TEST] BookWorkshop" if self.app_mode == "test" else ("BookWorkshop (서버)" if self.is_remote_active() else "BookWorkshop"))
+            else ("[TEST] Leonor" if self.app_mode == "test" else ("Leonor (서버)" if self.is_remote_active() else "Leonor"))
         )
         if book_title is None:
             resolved = ""
@@ -2237,7 +2237,7 @@ class WorkshopAPI:
             target_exe = (
                 Path(sys.executable).resolve()
                 if getattr(sys, "frozen", False)
-                else (Path(__file__).resolve().parent.parent / "BookWorkshop.exe")
+                else (Path(__file__).resolve().parent.parent / "Leonor.exe")
             )
             staged = download_and_stage_update(info["download_url"], target_exe)
             if not getattr(sys, "frozen", False):
@@ -2636,18 +2636,18 @@ def run_app(
         global_dir = guest_root / "global"
         books_dir = guest_root / "books"
         lock_name = f"Local\\BookWorkshopLiteGuest_{guest_root.name}"
-        window_title = "[공용 PC 임시 모드] BookWorkshop"
+        window_title = "[공용 PC 임시 모드] Leonor"
     elif test_mode:
         global_dir = default_global_dir().with_name("BookWorkshop_Test")
         books_dir = global_dir / "books"
         lock_name = "Local\\BookWorkshopLiteTestInstance"
-        window_title = "[TEST] BookWorkshop"
+        window_title = "[TEST] Leonor"
         debug = True
     else:
         global_dir = default_global_dir()
         books_dir = default_books_dir()
         lock_name = "Local\\BookWorkshopLiteSingleInstance"
-        window_title = "BookWorkshop"
+        window_title = "Leonor"
 
     lock = SingleInstanceLock(lock_name=lock_name, lock_file=global_dir / "app.lock")
     if not lock.acquire():
@@ -2658,7 +2658,7 @@ def run_app(
     try:
         index_html = _web_root() / "index.html"
         if not index_html.is_file():
-            _show_error_dialog("BookWorkshop 시작 오류", f"UI 파일을 찾을 수 없습니다:\n{index_html}")
+            _show_error_dialog("Leonor 시작 오류", f"UI 파일을 찾을 수 없습니다:\n{index_html}")
             return 1
 
         api = WorkshopAPI(
@@ -2688,10 +2688,18 @@ def run_app(
 
         storage_dir = global_dir / "webview"
         storage_dir.mkdir(parents=True, exist_ok=True)
-        webview.start(private_mode=guest_mode, storage_path=str(storage_dir), debug=debug)
+        icon_ico = _web_root() / "icon.ico"
+        start_kwargs: dict[str, Any] = {
+            "private_mode": guest_mode,
+            "storage_path": str(storage_dir),
+            "debug": debug,
+        }
+        if icon_ico.is_file():
+            start_kwargs["icon"] = str(icon_ico)
+        webview.start(**start_kwargs)
         return 0
     except Exception as exc:
-        _show_error_dialog("BookWorkshop 실행 오류", f"예기치 않은 오류가 발생했습니다:\n{exc}")
+        _show_error_dialog("Leonor 실행 오류", f"예기치 않은 오류가 발생했습니다:\n{exc}")
         return 1
     finally:
         if api is not None and not api._shutdown_done:

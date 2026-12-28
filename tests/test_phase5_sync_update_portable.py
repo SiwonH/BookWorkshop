@@ -467,7 +467,7 @@ class TestPhase5Features(unittest.TestCase):
 
             api2 = WorkshopAPI(global_dir=global_dir, books_dir=books_dir, snapshot_delay=0.05)
             try:
-                self.assertEqual(api2.current_window_title(), "BookWorkshop — 제목 테스트")
+                self.assertEqual(api2.current_window_title(), "Leonor — 제목 테스트")
                 shown_ev = threading.Event()
                 titles: list[str] = []
 
@@ -485,7 +485,7 @@ class TestPhase5Features(unittest.TestCase):
 
                 shown_ev.set()
                 api2._update_window_title("새 제목")
-                self.assertEqual(titles, ["BookWorkshop — 새 제목"])
+                self.assertEqual(titles, ["Leonor — 새 제목"])
             finally:
                 api2.shutdown()
 

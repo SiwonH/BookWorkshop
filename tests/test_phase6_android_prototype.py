@@ -564,7 +564,7 @@ for (const rel of config.scripts) {
         self.assertIn("BUNDLED_APP_VERSION", app_gradle)
         self.assertIn("ANDROID_VERSION_CODE", app_gradle)
         self.assertIn("debugKeystoreFile", app_gradle)
-        self.assertIn("val androidBuildVersionCode = 11", app_gradle)
+        self.assertIn("val androidBuildVersionCode = 12", app_gradle)
         self.assertIn('version = "3.10"', app_gradle)
         self.assertIn("client_secret.json", app_gradle)
 
@@ -615,6 +615,15 @@ for (const rel of config.scripts) {
         nsc = (ANDROID_DIR / "app" / "src" / "main" / "res" / "xml" / "network_security_config.xml").read_text(encoding="utf-8")
         self.assertIn("timestamp.digicert.com", nsc)
         self.assertIn("127.0.0.1", nsc)
+
+        strings_xml = (ANDROID_DIR / "app" / "src" / "main" / "res" / "values" / "strings.xml").read_text(encoding="utf-8")
+        self.assertIn(">Leonor<", strings_xml)
+        launcher_xml = (ANDROID_DIR / "app" / "src" / "main" / "res" / "mipmap-anydpi-v26" / "ic_launcher.xml").read_text(encoding="utf-8")
+        self.assertIn("@mipmap/ic_launcher_foreground", launcher_xml)
+        self.assertTrue((ANDROID_DIR / "app" / "src" / "main" / "res" / "mipmap-xxxhdpi" / "ic_launcher_foreground.png").is_file())
+        self.assertTrue((ANDROID_DIR / "app" / "src" / "main" / "res" / "mipmap-xxxhdpi" / "ic_launcher.png").is_file())
+        self.assertTrue((WEB_DIR / "icon.ico").is_file())
+        self.assertTrue((WEB_DIR / "icon.png").is_file())
 
     def test_android_hybrid_ab_updater_selection_and_apk_staging(self) -> None:
         if str(ROOT_DIR) not in sys.path:

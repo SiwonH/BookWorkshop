@@ -50,7 +50,7 @@ val sharedAppVersion: String = run {
         "1.0.3"
     }
 }
-val androidBuildVersionCode = 11
+val androidBuildVersionCode = 12
 
 android {
     namespace = "com.bookworkshop.android"
