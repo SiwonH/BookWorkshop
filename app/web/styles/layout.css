@@ -89,18 +89,18 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .workspace.hide-left .edge-toggle.left { left: 4px; }
 .workspace.hide-right .edge-toggle.right { right: 4px; }
 
-@media (max-width: 1120px) {
-  .workspace,
-  .workspace.hide-right {
+@media (min-width: 721px) and (max-width: 1120px) {
+  body:not(.platform-android) .workspace,
+  body:not(.platform-android) .workspace.hide-right {
     grid-template-columns: 245px minmax(0, 1fr) 0;
   }
-  .workspace.hide-left,
-  .workspace.hide-left.hide-right {
+  body:not(.platform-android) .workspace.hide-left,
+  body:not(.platform-android) .workspace.hide-left.hide-right {
     grid-template-columns: 0 minmax(0, 1fr) 0;
   }
-  .inspector { border-left: 0; overflow: hidden; }
-  .edge-toggle.right { right: 4px; }
-  .workspace.overlay-right .inspector {
+  body:not(.platform-android) .inspector { border-left: 0; overflow: hidden; }
+  body:not(.platform-android) .edge-toggle.right { right: 4px; }
+  body:not(.platform-android) .workspace.overlay-right .inspector {
     position: absolute;
     top: 0;
     right: 0;
@@ -110,19 +110,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
     border-left: 1px solid var(--line);
     box-shadow: -8px 0 28px rgba(0, 0, 0, 0.22);
   }
-  .workspace.overlay-right .edge-toggle.right { right: 267px; z-index: 50; }
+  body:not(.platform-android) .workspace.overlay-right .edge-toggle.right { right: 267px; z-index: 50; }
 }
 
-@media (max-width: 860px) {
-  .workspace,
-  .workspace.hide-left,
-  .workspace.hide-right,
-  .workspace.hide-left.hide-right {
+@media (min-width: 721px) and (max-width: 860px) {
+  body:not(.platform-android) .workspace,
+  body:not(.platform-android) .workspace.hide-left,
+  body:not(.platform-android) .workspace.hide-right,
+  body:not(.platform-android) .workspace.hide-left.hide-right {
     grid-template-columns: 0 minmax(0, 1fr) 0;
   }
-  .tree-sidebar { border-right: 0; overflow: hidden; }
-  .edge-toggle.left { left: 4px; }
-  .workspace.overlay-left .tree-sidebar {
+  body:not(.platform-android) .tree-sidebar { border-right: 0; overflow: hidden; }
+  body:not(.platform-android) .edge-toggle.left { left: 4px; }
+  body:not(.platform-android) .workspace.overlay-left .tree-sidebar {
     position: absolute;
     top: 0;
     left: 0;
@@ -132,7 +132,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
     border-right: 1px solid var(--line);
     box-shadow: 8px 0 28px rgba(0, 0, 0, 0.22);
   }
-  .workspace.overlay-left .edge-toggle.left { left: 237px; z-index: 50; }
+  body:not(.platform-android) .workspace.overlay-left .edge-toggle.left { left: 237px; z-index: 50; }
 }
 
 body.focus-mode .icon-rail,
@@ -1579,12 +1579,15 @@ body.platform-android .tree-sidebar {
   max-width: 310px;
   z-index: 75;
   transform: translateX(-104%);
+  pointer-events: none;
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   border-right: 1px solid var(--line);
   box-shadow: 10px 0 30px rgba(0, 0, 0, 0.25);
 }
 body.platform-android .workspace.overlay-left .tree-sidebar {
   transform: translateX(0);
+  pointer-events: auto;
+  z-index: 75;
 }
 body.platform-android .scene-item {
   min-height: 44px;
@@ -1609,11 +1612,14 @@ body.platform-android .inspector {
   border-top: 1px solid var(--line);
   z-index: 75;
   transform: translateY(105%);
+  pointer-events: none;
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.24);
 }
 body.platform-android .workspace.overlay-right .inspector {
   transform: translateY(0);
+  pointer-events: auto;
+  z-index: 75;
 }
 body.platform-android .mobile-insp-head {
   display: flex;
@@ -1993,12 +1999,15 @@ body.platform-android.focus-mode .toast-stack {
     max-width: 310px;
     z-index: 75;
     transform: translateX(-104%);
+    pointer-events: none;
     transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     border-right: 1px solid var(--line);
     box-shadow: 10px 0 30px rgba(0, 0, 0, 0.25);
   }
   .workspace.overlay-left .tree-sidebar {
     transform: translateX(0);
+    pointer-events: auto;
+    z-index: 75;
   }
   .scene-item {
     min-height: 44px;
@@ -2023,11 +2032,14 @@ body.platform-android.focus-mode .toast-stack {
     border-top: 1px solid var(--line);
     z-index: 75;
     transform: translateY(105%);
+    pointer-events: none;
     transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
     box-shadow: 0 -10px 34px rgba(0, 0, 0, 0.24);
   }
   .workspace.overlay-right .inspector {
     transform: translateY(0);
+    pointer-events: auto;
+    z-index: 75;
   }
   .mobile-insp-head {
     display: flex;

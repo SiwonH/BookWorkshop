@@ -595,6 +595,61 @@ vm.runInContext(bridgeCode, vm.createContext(sandbox), { filename: "bridge.js" }
             self.assertTrue(data["res"].get("fromStage2"))
             self.assertEqual(data["toasts"], [])
 
+    def test_mobile_side_menu_overlay_stacking_css(self) -> None:
+        css = (WEB_DIR / "styles" / "layout.css").read_text(encoding="utf-8")
+
+        # 1. Medium-desktop overlay rules must never leak into narrow mobile (<=720px) or Android
+        self.assertNotIn("@media (max-width: 1120px)", css)
+        self.assertNotIn("@media (max-width: 860px)", css)
+        self.assertIn("@media (min-width: 721px) and (max-width: 1120px)", css)
+        self.assertIn("@media (min-width: 721px) and (max-width: 860px)", css)
+        self.assertIn("body:not(.platform-android) .workspace.overlay-right .inspector", css)
+        self.assertIn("body:not(.platform-android) .workspace.overlay-left .tree-sidebar", css)
+
+        narrow_start = css.index("@media (max-width: 720px)")
+        before_narrow_css = css[:narrow_start]
+        narrow_css = css[narrow_start:]
+
+        # Ensure no unscoped .workspace.overlay-* rule exists outside @media (max-width: 720px)
+        self.assertIsNone(
+            re.search(r"(?m)^\s*\.workspace\.overlay-(?:left|right)\s+\.(?:tree-sidebar|inspector)\s*\{", before_narrow_css),
+            "Found unscoped .workspace.overlay-* rule that can override mobile/Android fixed drawer z-index",
+        )
+
+        # 2. Extract mobile-dim z-index and verify Android & <=720px open overlays sit strictly above it
+        dim_match = re.search(r"\.mobile-dim\s*\{[^}]*z-index\s*:\s*(\d+)\s*;", css)
+        self.assertIsNotNone(dim_match, "Expected .mobile-dim z-index rule")
+        dim_z = int(dim_match.group(1))
+
+        def check_overlay_rule(pattern: str, label: str) -> None:
+            m = re.search(pattern, css, re.S)
+            self.assertIsNotNone(m, f"Missing overlay rule for {label}")
+            body = m.group(1)
+            zm = re.search(r"z-index\s*:\s*(\d+)\s*;", body)
+            self.assertIsNotNone(zm, f"Missing z-index for {label}")
+            self.assertGreater(int(zm.group(1)), dim_z, f"{label} z-index must exceed .mobile-dim ({dim_z})")
+            self.assertRegex(body, r"pointer-events\s*:\s*auto\s*;", f"{label} must enable pointer-events: auto")
+
+        check_overlay_rule(
+            r"body\.platform-android\s+\.workspace\.overlay-left\s+\.tree-sidebar\s*\{([^}]*)\}",
+            "Android left drawer open",
+        )
+        check_overlay_rule(
+            r"body\.platform-android\s+\.workspace\.overlay-right\s+\.inspector\s*\{([^}]*)\}",
+            "Android right sheet open",
+        )
+        for sel, label in (
+            (r"(?m)^\s*\.workspace\.overlay-left\s+\.tree-sidebar\s*\{([^}]*)\}", "Narrow mobile left drawer open"),
+            (r"(?m)^\s*\.workspace\.overlay-right\s+\.inspector\s*\{([^}]*)\}", "Narrow mobile right sheet open"),
+        ):
+            m = re.search(sel, narrow_css, re.S)
+            self.assertIsNotNone(m, f"Missing overlay rule for {label}")
+            body = m.group(1)
+            zm = re.search(r"z-index\s*:\s*(\d+)\s*;", body)
+            self.assertIsNotNone(zm, f"Missing z-index for {label}")
+            self.assertGreater(int(zm.group(1)), dim_z, f"{label} z-index must exceed .mobile-dim ({dim_z})")
+            self.assertRegex(body, r"pointer-events\s*:\s*auto\s*;", f"{label} must enable pointer-events: auto")
+
 
 if __name__ == "__main__":
     unittest.main()
