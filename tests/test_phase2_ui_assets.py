@@ -805,7 +805,13 @@ const mockDoc = {
 let editorFocusCount = 0;
 let editorRenderCount = 0;
 let addRangeCount = 0;
+let searchInputFocusCount = 0;
+let searchInputBlurCount = 0;
+let replaceInputFocusCount = 0;
 byId.manuscriptEditor.focus = () => { editorFocusCount += 1; };
+byId.searchQueryInput.focus = () => { searchInputFocusCount += 1; };
+byId.searchQueryInput.blur = () => { searchInputBlurCount += 1; };
+byId.replaceQueryInput.focus = () => { replaceInputFocusCount += 1; };
 const origReplaceChildren = byId.manuscriptEditor.replaceChildren.bind(byId.manuscriptEditor);
 byId.manuscriptEditor.replaceChildren = (...ns) => { editorRenderCount += 1; return origReplaceChildren(...ns); };
 
@@ -891,10 +897,14 @@ for (const rel of config.scripts) {
   for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
   await new Promise((r) => setTimeout(r, 40));
 
-  // --- Search & Korean IME verification ---
+  // --- Search & Korean IME verification (Android: no programmatic focus after unhiding) ---
   const josaDefaultOff = byId.searchJosaChk.checked === false;
   editorRenderCount = 0;
+  searchInputFocusCount = 0;
+  searchInputBlurCount = 0;
+  replaceInputFocusCount = 0;
   await byId.findBtn.dispatchEvent({ type: "click" });
+  const androidOpenNoAutoFocus = searchInputFocusCount === 0;
   const noRenderOnEmptyOpen = editorRenderCount === 0;
   const replaceHiddenInitially = byId.searchReplaceRow.classList.contains("hidden");
   byId.editorScroll.scrollTop = 250;
@@ -929,11 +939,13 @@ for (const rel of config.scripts) {
   const nextAfterFreshQueryOk = byId.searchCountText.textContent === "2 / 2";
   const noFocusStealOrSelection = editorFocusCount === 0 && addRangeCount === 0;
 
-  // Replace toggle expands & collapses #searchReplaceRow
+  // Replace toggle expands & collapses #searchReplaceRow without programmatic focus on Android
+  replaceInputFocusCount = 0;
   await byId.searchToggleReplaceBtn.dispatchEvent({ type: "click" });
   const replaceExpanded = !byId.searchReplaceRow.classList.contains("hidden") && byId.searchToggleReplaceBtn.getAttribute("aria-expanded") === "true";
+  const androidReplaceNoAutoFocus = replaceInputFocusCount === 0;
 
-  // Close search preserves scrollTop, clears marks, collapses replace row, never focuses editor
+  // Close search blurs inputs, preserves scrollTop, clears marks, collapses replace row, never focuses editor
   const scrollBeforeClose = byId.editorScroll.scrollTop;
   editorFocusCount = 0;
   addRangeCount = 0;
@@ -944,7 +956,16 @@ for (const rel of config.scripts) {
     byId.manuscriptEditor.querySelectorAll("mark.search-hit").length === 0 &&
     byId.editorScroll.scrollTop === scrollBeforeClose &&
     editorFocusCount === 0 &&
-    addRangeCount === 0;
+    addRangeCount === 0 &&
+    searchInputBlurCount > 0;
+
+  // Desktop mode (without platform-android) still auto-focuses #searchQueryInput on open
+  mockDoc.body.classList.remove("platform-android");
+  searchInputFocusCount = 0;
+  await byId.findBtn.dispatchEvent({ type: "click" });
+  const desktopOpenAutoFocus = searchInputFocusCount > 0;
+  await byId.searchCloseBtn.dispatchEvent({ type: "click" });
+  mockDoc.body.classList.add("platform-android");
 
   // --- Instant scene switch & cache skip & stale-response guard ---
   const putsBeforeDup = cachePutCalls;
@@ -989,6 +1010,7 @@ for (const rel of config.scripts) {
   process.stdout.write(JSON.stringify({
     errors,
     josaDefaultOff,
+    androidOpenNoAutoFocus,
     noRenderOnEmptyOpen,
     noRenderDuringComposition,
     replaceHiddenInitially,
@@ -1000,7 +1022,9 @@ for (const rel of config.scripts) {
     nextAfterFreshQueryOk,
     noFocusStealOrSelection,
     replaceExpanded,
+    androidReplaceNoAutoFocus,
     closeClean,
+    desktopOpenAutoFocus,
     skippedDupCachePut,
     overlayClosedImmediately,
     cachedRenderedAt0ms,

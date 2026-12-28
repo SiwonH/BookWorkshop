@@ -1421,8 +1421,15 @@
     $("searchBar")?.classList.remove("hidden");
     $("findBtn")?.classList.add("active");
     setSearchReplaceExpanded(Boolean(focusReplace));
-    const target = focusReplace ? $("replaceQueryInput") : $("searchQueryInput");
-    target?.focus();
+    const isAndroid = Boolean(document.body?.classList?.contains("platform-android"));
+    if (isAndroid) {
+      if (document.activeElement && typeof document.activeElement.blur === "function") {
+        document.activeElement.blur();
+      }
+    } else {
+      const target = focusReplace ? $("replaceQueryInput") : $("searchQueryInput");
+      target?.focus();
+    }
     if (($("searchQueryInput")?.value || "") || editorState.searchMatches.length > 0) {
       runSingleSearch();
     }
@@ -1436,6 +1443,8 @@
     clearTimeout(editorState.searchCommitTimer);
     editorState.searchCommitTimer = null;
     editorState.lastSearchQuery = "";
+    $("searchQueryInput")?.blur?.();
+    $("replaceQueryInput")?.blur?.();
     bar?.classList.add("hidden");
     setSearchReplaceExpanded(false);
     $("findBtn")?.classList.remove("active");
@@ -2211,7 +2220,9 @@
       const row = $("searchReplaceRow");
       const willOpen = Boolean(row && row.classList.contains("hidden"));
       setSearchReplaceExpanded(willOpen);
-      if (willOpen) $("replaceQueryInput")?.focus();
+      if (willOpen && !document.body?.classList?.contains("platform-android")) {
+        $("replaceQueryInput")?.focus();
+      }
     });
     document.addEventListener("selectionchange", updateSelectionMetrics);
     $("searchCloseBtn")?.addEventListener("click", closeSearchBar);
