@@ -328,6 +328,11 @@
     }
     const st = res.status || {};
     const cfg = res.settings || {};
+    BW.state.gdriveSignedIn = Boolean(st.signed_in && !st.auth_expired);
+    if (!BW.state.remoteMode && typeof st.has_pending_changes === "boolean") {
+      BW.state.localHasUnbackedChanges = Boolean(st.has_pending_changes);
+      BW.app?.updateServerAvailableBannerText?.();
+    }
 
     if (statusBox) {
       if (!st.oauth_configured) {
@@ -437,6 +442,10 @@
     const currentUrl = String(BW.state.serverUrl || BW.state.appState?.server_url || "").trim();
     if (urlInput && currentUrl && !urlInput.value) {
       urlInput.value = currentUrl;
+    }
+    const notifyChk = $("serverAvailableNotifyChk");
+    if (notifyChk) {
+      notifyChk.checked = !Boolean(BW.state.appState?.suppress_server_available_banner);
     }
     if (BW.state.remoteMode) {
       const srvVer = BW.state.serverVersion ? ` (서버 v${escapeHtml(BW.state.serverVersion)})` : "";
@@ -607,6 +616,10 @@
         if (!res.ok) {
           showToast(res.error || "백업 실패", "error");
         } else {
+          if (!BW.state.remoteMode) {
+            BW.state.localHasUnbackedChanges = false;
+            BW.app?.updateServerAvailableBannerText?.();
+          }
           showToast("Google Drive 이원화 백업이 완료되었습니다.", "success");
         }
         await refresh();
@@ -783,6 +796,7 @@
       } catch (_err) {
         // Ignore transient flush failure before switching target
       }
+      BW.app?.stopServerAvailabilityWatch?.();
       BW.editor?.stopOfflineWatch?.();
       BW.editor?.stopEditLockTimers?.();
       const res = await BW.api.callApi("set_server_connection", "server", rawUrl);
@@ -810,6 +824,25 @@
       if (!res || !res.ok) return showToast(res?.error || "로컬 모드 전환 실패", "error");
       await BW.app?.applyBootstrapPayload?.(res);
       showToast("로컬 모드로 전환했습니다.", "success");
+    });
+
+    $("serverAvailableNotifyChk")?.addEventListener("change", async (e) => {
+      const checked = Boolean(e.target?.checked);
+      const res = await BW.api.callApi("set_server_banner_suppressed", !checked);
+      if (!res || !res.ok) {
+        if (e.target) e.target.checked = !checked;
+        return showToast(res?.error || "알림 설정 저장 실패", "error");
+      }
+      if (BW.state.appState) {
+        BW.state.appState.suppress_server_available_banner = !checked;
+      }
+      if (checked) {
+        BW.app?.refreshServerAvailabilityWatch?.({ immediate: true, clearDismiss: true });
+        showToast("로컬 모드 서버 연결 알림 배너를 켰습니다.", "success");
+      } else {
+        BW.app?.stopServerAvailabilityWatch?.();
+        showToast("로컬 모드 서버 연결 알림 배너를 껐습니다.", "info");
+      }
     });
   }
 

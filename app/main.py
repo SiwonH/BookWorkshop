@@ -217,6 +217,7 @@ class WorkshopAPI:
             "auto_check_updates": bool(state.get("auto_check_updates", True)),
             "client_mode": str(state.get("client_mode") or "local"),
             "server_url": str(state.get("server_url") or ""),
+            "suppress_server_available_banner": bool(state.get("suppress_server_available_banner", False)),
         }
 
     def _overlay_remote_bootstrap(self, remote: dict[str, Any]) -> dict[str, Any]:
@@ -237,6 +238,7 @@ class WorkshopAPI:
         merged_state["auto_check_updates"] = bool(state.get("auto_check_updates", True))
         merged_state["client_mode"] = "server"
         merged_state["server_url"] = srv_url
+        merged_state["suppress_server_available_banner"] = bool(state.get("suppress_server_available_banner", False))
         remote["app_state"] = merged_state
         book_title = str((remote.get("book") or {}).get("title") or "")
         self._update_window_title(book_title)
@@ -478,6 +480,12 @@ class WorkshopAPI:
                 "last_scene_id": self.app_state.get_last_scene(self.book_manager.book_dir) if (has_book and self.app_mode != "guest") else "",
                 "gdrive_status": self.gdrive_client.status_info(),
                 "app_state": self._local_state_payload(state),
+                "has_pending_local_backup": bool(
+                    has_book and (
+                        (self.backup_scheduler is not None and self.backup_scheduler.has_pending_changes())
+                        or (self.book_manager.book_dir is not None and read_pending_backup(self.book_manager.book_dir) is not None)
+                    )
+                ),
                 "auto_pull_gdrive": False,
             }
             if self.app_mode == "server":
@@ -966,8 +974,12 @@ class WorkshopAPI:
             except Exception as exc:
                 return self._err(exc)
 
-    def test_server_connection(self, server_url: str) -> dict[str, Any]:
+    def test_server_connection(self, server_url: str, timeout: float = 6.0) -> dict[str, Any]:
         try:
+            try:
+                timeout_sec = max(0.5, min(15.0, float(timeout)))
+            except (TypeError, ValueError):
+                timeout_sec = 6.0
             norm_url = self._normalize_server_url(server_url)
             req = urllib.request.Request(
                 f"{norm_url}/api/health",
@@ -975,7 +987,7 @@ class WorkshopAPI:
                 method="GET",
             )
             t0 = time.monotonic()
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 raw = resp.read()
                 encoding = str(resp.headers.get("Content-Encoding") or "").lower()
             latency_ms = int(round((time.monotonic() - t0) * 1000))
@@ -1018,7 +1030,11 @@ class WorkshopAPI:
                     self._remote_client.close()
                 self._last_remote_lock_client_id = ""
                 self._remote_server_version = ""
-                self.app_state.update(client_mode="server", server_url=norm_url)
+                self.app_state.update(
+                    client_mode="server",
+                    server_url=norm_url,
+                    suppress_server_available_banner=False,
+                )
                 self._remote_client = RemoteServerClient(norm_url, self.app_state.global_dir)
                 self._update_window_title("")
                 return self._ok(client_mode="server", server_url=norm_url, live_switched=True)
@@ -1046,6 +1062,16 @@ class WorkshopAPI:
                 boot["auto_pull_gdrive"] = bool(pull_gdrive)
                 boot["live_switched"] = True
                 return boot
+            except Exception as exc:
+                return self._err(exc)
+
+    def set_server_banner_suppressed(self, suppressed: bool = True) -> dict[str, Any]:
+        with self._lock:
+            try:
+                state = self.app_state.update(suppress_server_available_banner=bool(suppressed))
+                return self._ok(
+                    suppress_server_available_banner=bool(state.get("suppress_server_available_banner", False))
+                )
             except Exception as exc:
                 return self._err(exc)
 
@@ -1721,6 +1747,9 @@ class WorkshopAPI:
                 state = self.app_state.load()
                 if self.backup_manager is not None:
                     status = self.backup_manager.check_status()
+                    status["has_pending_changes"] = bool(
+                        self.backup_scheduler.has_pending_changes()
+                    ) if self.backup_scheduler is not None else False
                 else:
                     cinfo = self.gdrive_client.status_info()
                     rbase = "/".join(normalize_drive_path(str(state.get("backup_remote") or "BookWorkshop_Backup"), "BookWorkshop_Backup"))
@@ -1732,6 +1761,9 @@ class WorkshopAPI:
                         "remote_target": rbase,
                         "auth_expired": False,
                         "is_backing_up": False,
+                        "has_pending_changes": bool(
+                            self.backup_scheduler.has_pending_changes()
+                        ) if self.backup_scheduler is not None else False,
                         "last_backup": None,
                         "history": [],
                     }
@@ -2506,6 +2538,7 @@ class JsApiProxy:
         "test_server_connection",
         "set_server_connection",
         "switch_to_local_mode",
+        "set_server_banner_suppressed",
         "server_auth_login",
         "server_auth_logout",
         "relaunch_app",

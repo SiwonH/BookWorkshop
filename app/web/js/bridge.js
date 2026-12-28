@@ -11,6 +11,8 @@
     remoteMode: false,
     serverUrl: "",
     serverVersion: "",
+    localHasUnbackedChanges: false,
+    gdriveSignedIn: false,
     appState: { theme: "light", palette: "pink", recent_books: [], tsa_enabled: true },
     editorPrefs: null,
     textTransforms: null,

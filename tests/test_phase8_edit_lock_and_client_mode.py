@@ -619,6 +619,7 @@ for (const rel of config.scripts) {
   await new Promise((r) => setTimeout(r, 60));
   const liveSwitchedLocal = sandbox.BW.state.remoteMode === false;
 
+  sandbox.BW.app.stopServerAvailabilityWatch();
   sandbox.BW.editor.stopOfflineWatch();
   sandbox.BW.editor.stopEditLockTimers();
 
@@ -651,6 +652,412 @@ for (const rel of config.scripts) {
             js_runner.write_text(node_script, encoding="utf-8")
             proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
             self.assertEqual(proc.returncode, 0, f"Phase 8 JS smoke failed:\n{proc.stderr}\n{proc.stdout}")
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["errors"], [], f"Console errors: {data['errors']}")
+            for k, v in data.items():
+                if k == "errors":
+                    continue
+                self.assertTrue(v, f"Assertion '{k}' failed: {data}")
+
+    def test_server_available_banner_suppression_and_fast_probe_timeout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            srv = BookWorkshopWebServer(
+                host="127.0.0.1",
+                port=0,
+                global_dir=tmp_dir / "srv_global",
+                books_dir=tmp_dir / "srv_books",
+            )
+            host, port = srv.start(background=True)
+            url = f"http://{host}:{port}"
+
+            cli_global = tmp_dir / "cli_global"
+            cli_books = tmp_dir / "cli_books"
+            store = AppStateStore(cli_global)
+            self.assertFalse(store.load()["suppress_server_available_banner"])
+
+            api = WorkshopAPI(global_dir=cli_global, books_dir=cli_books, app_mode="normal")
+            proxy = JsApiProxy(api)
+            try:
+                boot0 = proxy.get_bootstrap()
+                self.assertTrue(boot0["ok"])
+                self.assertFalse(boot0["app_state"]["suppress_server_available_banner"])
+                self.assertFalse(boot0["has_pending_local_backup"])
+
+                # Suppress banner persists across reload
+                sup = proxy.set_server_banner_suppressed(True)
+                self.assertTrue(sup["ok"] and sup["suppress_server_available_banner"])
+                self.assertTrue(AppStateStore(cli_global).load()["suppress_server_available_banner"])
+                self.assertTrue(proxy.get_bootstrap()["app_state"]["suppress_server_available_banner"])
+
+                # Fast probe accepts optional timeout parameter
+                probe = proxy.test_server_connection(url, 1.5)
+                self.assertTrue(probe["ok"], probe)
+                self.assertEqual(probe["normalized_url"], url)
+                self.assertIn("latency_ms", probe)
+
+                # Local edits mark pending local backup in both bootstrap and backup status
+                created = proxy.create_book("", "로컬 변경 감지 테스트", "작가")
+                self.assertTrue(created["ok"])
+                sid = created["book"]["parts"][0]["chapters"][0]["scenes"][0]["id"]
+                proxy.open_scene(sid)
+                op = proxy.apply_operation(sid, 0, 0, 0, "로컬에서 새로 작성한 문장")
+                self.assertTrue(op["ok"])
+                self.assertTrue(proxy.get_bootstrap()["has_pending_local_backup"])
+                self.assertTrue(proxy.get_backup_status()["status"]["has_pending_changes"])
+
+                # Explicit server connection automatically resets suppression flag
+                sw = proxy.set_server_connection("server", url)
+                self.assertTrue(sw["ok"] and sw["live_switched"])
+                self.assertFalse(AppStateStore(cli_global).load()["suppress_server_available_banner"])
+                self.assertFalse(proxy.get_bootstrap()["app_state"]["suppress_server_available_banner"])
+            finally:
+                api.shutdown(run_close_backup=False)
+                srv.stop()
+
+    def test_js_local_mode_server_availability_banner_and_suppression(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
+        has_hidden = {}
+        for m in re.finditer(r'<[^>]*\bid=["\']([^"\']+)["\'][^>]*>', html):
+            cls_match = re.search(r'class=["\']([^"\']*)["\']', m.group(0))
+            has_hidden[m.group(1)] = bool(cls_match and "hidden" in cls_match.group(1).split())
+        scripts = re.findall(r'<script[^>]+src=["\']([^"\']+\.js)["\']', html)
+
+        node_script = r"""
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+class MockClassList {
+  constructor() { this.set = new Set(); }
+  add(...c) { c.forEach((x) => x && this.set.add(x)); }
+  remove(...c) { c.forEach((x) => this.set.delete(x)); }
+  contains(c) { return this.set.has(c); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this.set.has(c)) { this.set.delete(c); return false; }
+      this.set.add(c); return true;
+    }
+    if (force) this.set.add(c); else this.set.delete(c);
+    return Boolean(force);
+  }
+}
+
+class MockNode {
+  constructor(tag, id = "") {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id;
+    this.nodeType = tag === "#text" ? 3 : (tag === "#frag" ? 11 : 1);
+    this.className = "";
+    this.classList = new MockClassList();
+    this.dataset = {};
+    this.style = { props: {}, setProperty(k, v) { this.props[k] = v; }, removeProperty(k) { delete this.props[k]; } };
+    this.listeners = {};
+    this.childNodes = [];
+    this.nodeValue = "";
+    this._text = "";
+    this.innerHTML = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+  }
+  get textContent() {
+    if (this.nodeType === 3) return this.nodeValue;
+    if (this.childNodes.length) return this.childNodes.map((c) => c.textContent).join("");
+    return this._text;
+  }
+  set textContent(v) {
+    if (this.nodeType === 3) this.nodeValue = String(v ?? "");
+    else { this._text = String(v ?? ""); this.childNodes = []; }
+  }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  removeEventListener() {}
+  async dispatchEvent(e) {
+    const fns = this.listeners[e.type] || [];
+    for (const fn of fns) await fn({ preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this, ...e });
+  }
+  appendChild(n) {
+    if (!n) return n;
+    if (n.nodeType === 11) { for (const ch of n.childNodes) this.appendChild(ch); return n; }
+    this.childNodes.push(n);
+    return n;
+  }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.childNodes = []; this.append(...ns); }
+  remove() {}
+  focus() {}
+  select() {}
+  contains(n) { return n === this || this.childNodes.some((c) => c.contains && c.contains(n)); }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  getBoundingClientRect() { return { top: 0, bottom: 100, left: 0, right: 100, width: 100, height: 100 }; }
+}
+
+const byId = {};
+for (const id of config.htmlIds) {
+  const el = new MockNode("div", id);
+  if (config.hasHidden[id]) el.classList.add("hidden");
+  byId[id] = el;
+}
+const docListeners = {};
+const mockDoc = {
+  readyState: "loading",
+  visibilityState: "visible",
+  hidden: false,
+  documentElement: Object.assign(new MockNode("html"), { setAttribute() {}, getAttribute() { return "light"; } }),
+  body: new MockNode("body"),
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => new MockNode(tag),
+  createTextNode: (t) => { const n = new MockNode("#text"); n.textContent = t; return n; },
+  createDocumentFragment: () => new MockNode("#frag"),
+  createTreeWalker: () => ({ nextNode: () => null }),
+  createRange: () => ({ setStart() {}, setEnd() {}, cloneRange() { return this; }, getBoundingClientRect() { return { top: 0, bottom: 20, height: 20, width: 1 }; } }),
+  addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
+  querySelector: () => null,
+  querySelectorAll: () => [],
+};
+
+const st = {
+  remoteMode: false,
+  serverOnline: false,
+  suppressed: false,
+  probeCount: 0,
+  suppressCalls: [],
+  actionOrder: [],
+  hasPending: false,
+};
+
+function makeBook() {
+  return {
+    title: "로컬 전환 테스트", author: "작가", subtitle: "", front_matter: {}, back_matter: {},
+    parts: [{ id: "pt_1", title: "1부", collapsed: false, with_spaces: 7, chapters: [{ id: "ch_1", title: "1장", collapsed: false, with_spaces: 7, scenes: [
+      { id: "sc_1", title: "1화", metrics: { with_spaces: 7, without_spaces: 5, lines: 1, paragraphs: 1 } },
+    ] }] }],
+    hold_scenes: [], totals: { with_spaces: 7, without_spaces: 5 },
+  };
+}
+
+function makeBoot(isRemote) {
+  return {
+    ok: true, app_version: "1.0.15", app_mode: "normal", remote_mode: isRemote,
+    server_url: "http://192.168.45.130:8090", server_version: isRemote ? "1.0.15" : "",
+    has_book: true, book_dir: isRemote ? "/srv/books/demo" : "C:/books/demo", last_scene_id: "sc_1",
+    has_pending_local_backup: isRemote ? false : st.hasPending,
+    gdrive_status: { oauth_configured: true, signed_in: true, auth_expired: false, available: true, email: "writer@example.com" },
+    book: makeBook(),
+    app_state: {
+      theme: "light", palette: "pink", recent_books: [], tsa_enabled: true,
+      github_repo: "", auto_check_updates: false,
+      client_mode: isRemote ? "server" : "local",
+      server_url: "http://192.168.45.130:8090",
+      suppress_server_available_banner: st.suppressed,
+    },
+    editor_prefs: { source: "global", global: {}, book_override: {}, effective: { font_family: "serif", font_size: 18, line_height: 1.9, indent_mode: "fullwidth", indent_on_enter: true, export_first_line_indent: true } },
+    text_transforms: { source: "global", global: [], book_override: [], effective: [] },
+    notes_cuts: { free_memos: [], drawer: [] },
+  };
+}
+
+const api = {
+  async get_bootstrap() {
+    st.actionOrder.push(st.remoteMode ? "get_bootstrap:server" : "get_bootstrap:local");
+    return makeBoot(st.remoteMode);
+  },
+  async open_scene(sid) {
+    return {
+      ok: true,
+      document: { scene_id: sid, content: "1화 로컬 원고", revision: 1, disk_revision: 1, dirty: false },
+      meta: { location: "tree", part_title: "1부", chapter_title: "1장", scene: { id: sid, title: "1화" } },
+      indents: [0],
+    };
+  },
+  async get_backup_status() {
+    return {
+      ok: true,
+      status: { oauth_configured: true, signed_in: true, auth_expired: false, available: true, has_pending_changes: st.hasPending, remote_base: "BookWorkshop_Backup", library_remote: "서재", remote_target: "BookWorkshop_Backup", history: [] },
+      settings: { backup_remote: "BookWorkshop_Backup", library_remote: "서재", sync_library_enabled: false, auto_backup_on_close: true, auto_backup_interval_min: 15, tsa_enabled: true },
+    };
+  },
+  async test_server_connection(url, timeout) {
+    st.probeCount += 1;
+    if (!st.serverOnline) return { ok: false, error: "unreachable" };
+    return { ok: true, normalized_url: url, version: "1.0.15", auth_required: false, latency_ms: 12, timeout_used: timeout };
+  },
+  async apply_operation(sid, baseRev) {
+    st.hasPending = true;
+    st.actionOrder.push("apply_operation");
+    return { ok: true, conflict: false, state: { revision: baseRev + 1, disk_revision: baseRev, dirty: true, metrics: { with_spaces: 9, without_spaces: 7, lines: 1, paragraphs: 1 } } };
+  },
+  async flush_scene(sid) {
+    st.actionOrder.push("flush_scene");
+    return { ok: true, document: { scene_id: sid, disk_revision: 2 } };
+  },
+  async run_gdrive_backup(reason) {
+    st.actionOrder.push(`run_gdrive_backup:${reason}`);
+    st.hasPending = false;
+    return { ok: true };
+  },
+  async set_server_connection(mode, url) {
+    st.actionOrder.push(`set_server_connection:${mode}:${url}`);
+    st.remoteMode = mode === "server";
+    if (st.remoteMode) st.suppressed = false;
+    return { ok: true, client_mode: mode, server_url: url, live_switched: true };
+  },
+  async switch_to_local_mode() {
+    st.remoteMode = false;
+    return makeBoot(false);
+  },
+  async set_server_banner_suppressed(val) {
+    st.suppressed = Boolean(val);
+    st.suppressCalls.push(Boolean(val));
+    return { ok: true, suppress_server_available_banner: st.suppressed };
+  },
+  async check_remote_sync() { return { ok: true, has_newer: false }; },
+  async set_line_indents() { return { ok: true }; },
+  async get_installer_downloads() { return { ok: true, configured: false }; },
+  async get_edit_lock_status() { return { ok: true, enabled: true, has_holder: false, locked_by_other: false }; },
+  async export_offline_cache_bundle() { return { ok: true, total_scenes: 1, updated_count: 0, scenes: [] }; },
+  async remote_cache_put() { return { ok: true }; },
+  async remote_cache_get() { return { ok: true, value: null }; },
+  async remote_cache_delete() { return { ok: true }; },
+  async remote_cache_list() { return { ok: true, items: [] }; },
+};
+
+const errors = [];
+const sandbox = {
+  console: { log() {}, warn() {}, error: (...a) => errors.push(a.join(" ")) },
+  document: mockDoc,
+  location: { protocol: "file:", hostname: "", origin: "null", replace() {} },
+  navigator: { onLine: true, userAgent: "Windows" },
+  pywebview: { api },
+  Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  NodeFilter: { SHOW_TEXT: 4 },
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  requestAnimationFrame: (fn) => { fn(); return 0; },
+  matchMedia: () => ({ matches: false, addEventListener() {} }),
+  getSelection: () => null,
+  Event: class { constructor(t) { this.type = t; } },
+};
+sandbox.window = sandbox;
+sandbox.window.addEventListener = () => {};
+sandbox.window.removeEventListener = () => {};
+const ctx = vm.createContext(sandbox);
+for (const rel of config.scripts) {
+  vm.runInContext(fs.readFileSync(path.join(config.webDir, rel), "utf8"), ctx, { filename: rel });
+}
+
+(async () => {
+  sandbox.BW.app.setServerProbeConfig({ initialDelayMs: 15, baseIntervalMs: 45, maxIntervalMs: 80, minEventGapMs: 0 });
+  for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 60));
+
+  // 1. Server unreachable -> banner stays hidden after probing
+  const probedWhileOffline = st.probeCount > 0;
+  const hiddenWhileOffline = byId.serverAvailableBanner.classList.contains("hidden");
+
+  // 2. Hidden tab stops background polling
+  mockDoc.hidden = true;
+  mockDoc.visibilityState = "hidden";
+  for (const fn of docListeners["visibilitychange"] || []) await fn();
+  const countAtHide = st.probeCount;
+  await new Promise((r) => setTimeout(r, 120));
+  const pausedWhileHidden = st.probeCount === countAtHide;
+
+  // 3. Server comes online + tab visible -> immediate probe shows banner (no backup button yet)
+  st.serverOnline = true;
+  mockDoc.hidden = false;
+  mockDoc.visibilityState = "visible";
+  for (const fn of docListeners["visibilitychange"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 40));
+  const probedOnVisible = st.probeCount > countAtHide;
+  const shownWhenOnline = !byId.serverAvailableBanner.classList.contains("hidden");
+  const backupBtnHiddenInitially = byId.serverAvailableBackupSwitchBtn.classList.contains("hidden");
+
+  // 4. Local edit marks unbacked changes -> backup+switch button appears
+  const lineDiv = mockDoc.createElement("div");
+  lineDiv.textContent = "1화 로컬 원고 수정";
+  byId.manuscriptEditor.replaceChildren(lineDiv);
+  await byId.manuscriptEditor.dispatchEvent({ type: "input" });
+  await new Promise((r) => setTimeout(r, 50));
+  const backupBtnShownAfterEdit = sandbox.BW.state.localHasUnbackedChanges === true && !byId.serverAvailableBackupSwitchBtn.classList.contains("hidden");
+
+  // 5. Session dismiss hides banner without muting permanently
+  await byId.serverAvailableDismissBtn.dispatchEvent({ type: "click" });
+  const hiddenAfterDismiss = byId.serverAvailableBanner.classList.contains("hidden");
+  const notMutedOnDismiss = st.suppressCalls.length === 0;
+
+  // 6. Backup + switch executes backup -> set_server_connection -> server bootstrap in strict order
+  sandbox.BW.app.refreshServerAvailabilityWatch({ immediate: true, clearDismiss: true });
+  await new Promise((r) => setTimeout(r, 40));
+  st.actionOrder = [];
+  await byId.serverAvailableBackupSwitchBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 80));
+  const idxBackup = st.actionOrder.indexOf("run_gdrive_backup:manual");
+  const idxSetSrv = st.actionOrder.indexOf("set_server_connection:server:http://192.168.45.130:8090");
+  const idxBootSrv = st.actionOrder.indexOf("get_bootstrap:server");
+  const backupThenSwitchOrder = idxBackup >= 0 && idxSetSrv > idxBackup && idxBootSrv > idxSetSrv && sandbox.BW.state.remoteMode === true;
+
+  // 7. Return to local mode -> mute persistently via "더 이상 띄우지 않기" stops future probes
+  const backBoot = await api.switch_to_local_mode();
+  await sandbox.BW.app.applyBootstrapPayload(backBoot);
+  sandbox.BW.app.refreshServerAvailabilityWatch({ immediate: true, clearDismiss: true });
+  await new Promise((r) => setTimeout(r, 40));
+  const shownBeforeSuppress = !byId.serverAvailableBanner.classList.contains("hidden");
+  await byId.serverAvailableSuppressBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 20));
+  const mutedCorrectly = st.suppressCalls[st.suppressCalls.length - 1] === true && byId.serverAvailableBanner.classList.contains("hidden") && byId.serverAvailableNotifyChk.checked === false;
+  const countAtSuppress = st.probeCount;
+  await new Promise((r) => setTimeout(r, 120));
+  const stoppedAfterSuppress = st.probeCount === countAtSuppress;
+
+  // 8. Re-enable via settings checkbox resumes probing and shows banner again
+  byId.serverAvailableNotifyChk.checked = true;
+  await byId.serverAvailableNotifyChk.dispatchEvent({ type: "change" });
+  await new Promise((r) => setTimeout(r, 50));
+  const reenabledCorrectly = st.suppressCalls[st.suppressCalls.length - 1] === false && !byId.serverAvailableBanner.classList.contains("hidden");
+
+  sandbox.BW.app.stopServerAvailabilityWatch();
+  sandbox.BW.editor.stopOfflineWatch();
+  sandbox.BW.editor.stopEditLockTimers();
+
+  process.stdout.write(JSON.stringify({
+    errors,
+    probedWhileOffline,
+    hiddenWhileOffline,
+    pausedWhileHidden,
+    probedOnVisible,
+    shownWhenOnline,
+    backupBtnHiddenInitially,
+    backupBtnShownAfterEdit,
+    hiddenAfterDismiss,
+    notMutedOnDismiss,
+    backupThenSwitchOrder,
+    shownBeforeSuppress,
+    mutedCorrectly,
+    stoppedAfterSuppress,
+    reenabledCorrectly,
+  }));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err));
+  process.exit(1);
+});
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "cfg.json"
+            js_runner = Path(tmp) / "phase8_server_avail_banner.js"
+            cfg_path.write_text(
+                json.dumps({"webDir": str(WEB_DIR), "htmlIds": html_ids, "hasHidden": has_hidden, "scripts": scripts}),
+                encoding="utf-8",
+            )
+            js_runner.write_text(node_script, encoding="utf-8")
+            proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"Server availability banner JS test failed:\n{proc.stderr}\n{proc.stdout}")
             data = json.loads(proc.stdout)
             self.assertEqual(data["errors"], [], f"Console errors: {data['errors']}")
             for k, v in data.items():

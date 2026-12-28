@@ -2366,3 +2366,48 @@ body.focus-mode .mobile-unlock-fab {
     padding: 9px 12px;
   }
 }
+
+/* ================= LOCAL-MODE SERVER AVAILABILITY BANNER ================= */
+.server-available-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 16px;
+  background: rgba(22, 163, 74, 0.10);
+  border-bottom: 1px solid rgba(22, 163, 74, 0.35);
+  color: var(--text);
+  font-size: 12.5px;
+  flex-shrink: 0;
+  z-index: 23;
+}
+.server-available-info {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.server-available-dot {
+  flex-shrink: 0;
+}
+.server-available-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+body.focus-mode .server-available-banner {
+  display: none !important;
+}
+@media (max-width: 720px) {
+  .server-available-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 9px 12px;
+  }
+}

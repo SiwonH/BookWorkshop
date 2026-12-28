@@ -350,6 +350,7 @@ class AppStateStore:
             "auto_check_updates": True,
             "client_mode": "local",
             "server_url": "",
+            "suppress_server_available_banner": False,
             "global_editor_prefs": {
                 "font_family": '"Noto Serif KR","Nanum Myeongjo","Batang",serif',
                 "font_size": 19.0,
@@ -382,6 +383,7 @@ class AppStateStore:
             if state.get("client_mode") not in ("local", "server"):
                 state["client_mode"] = "local"
             state["server_url"] = str(state.get("server_url") or "").strip()
+            state["suppress_server_available_banner"] = bool(state.get("suppress_server_available_banner", False))
             return state
 
     def save(self, state: dict[str, Any]) -> dict[str, Any]:

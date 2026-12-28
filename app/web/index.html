@@ -136,6 +136,20 @@
           </div>
         </div>
 
+        <!-- 로컬 모드: 내 서버 연결 가능 알림 배너 -->
+        <div class="server-available-banner hidden" id="serverAvailableBanner" role="status" aria-live="polite">
+          <div class="server-available-info">
+            <span class="server-available-dot" aria-hidden="true">🟢</span>
+            <span id="serverAvailableText">내 서버에 연결할 수 있습니다.</span>
+          </div>
+          <div class="server-available-actions">
+            <button class="mini-btn accent hidden" id="serverAvailableBackupSwitchBtn" type="button">☁️ 로컬 백업 후 서버 전환</button>
+            <button class="mini-btn accent" id="serverAvailableSwitchBtn" type="button">🌐 서버로 전환</button>
+            <button class="mini-btn" id="serverAvailableDismissBtn" type="button">닫기</button>
+            <button class="mini-btn" id="serverAvailableSuppressBtn" type="button">더 이상 띄우지 않기</button>
+          </div>
+        </div>
+
         <!-- 에디터 본문 영역 -->
         <div class="editor-scroll" id="editorScroll">
           <div class="paper-sheet" id="singleSceneSheet">
@@ -486,6 +500,7 @@
               <button class="btn-primary" id="connectServerModeBtn" type="button">🌐 내 서버 모드로 전환</button>
               <button class="btn-secondary hidden" id="switchLocalModeBtn" type="button">💻 로컬 모드로 돌아가기</button>
             </div>
+            <label class="search-opt"><input id="serverAvailableNotifyChk" type="checkbox" checked> 로컬 모드에서 내 서버 연결 가능 시 알림 배너 표시</label>
             <div id="serverConnTestResult" style="font-size:12.5px; color:var(--muted);"></div>
           </div>
         </div>

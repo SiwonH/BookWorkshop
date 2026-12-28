@@ -917,6 +917,10 @@
         editorState.serverRevision = res.state.revision;
         editorState.diskRevision = res.state.disk_revision;
         editorState.queue.shift();
+        if (!isWebMode()) {
+          BW.state.localHasUnbackedChanges = true;
+          BW.app?.updateServerAvailableBannerText?.();
+        }
         if (isWebMode() && editorState.queue.length) {
           await persistCurrentOutbox();
         }
@@ -1718,6 +1722,10 @@
             localState.serverRevision = r.state.revision;
             localState.diskRevision = r.state.disk_revision;
             localState.queue.shift();
+            if (!isWebMode()) {
+              BW.state.localHasUnbackedChanges = true;
+              BW.app?.updateServerAvailableBannerText?.();
+            }
             BW.tree.updateSceneMetricsInBook(localState.sceneId, r.state.metrics, r.state.revision, r.state.dirty);
             BW.inspector?.updateStats(r.state.metrics, r.state.revision);
             setSaveStatus("saved", `이어 보기 저장됨 (${sc.title} r${r.state.revision})`);

@@ -155,6 +155,14 @@
       });
     }
     BW.state.appState = data.app_state || BW.state.appState;
+    BW.state.localHasUnbackedChanges = Boolean(!data.remote_mode && data.has_pending_local_backup);
+    BW.state.gdriveSignedIn = Boolean(data.gdrive_status?.signed_in && !data.gdrive_status?.auth_expired);
+    if (BW.state.remoteMode) {
+      serverWatch.dismissedSessionUrl = "";
+      stopServerAvailabilityWatch({ clearAvailable: true });
+    } else {
+      refreshServerAvailabilityWatch();
+    }
     applyTheme(BW.state.appState.theme, BW.state.appState.palette);
     if ($("tsaEnabledToggle")) {
       $("tsaEnabledToggle").checked = Boolean(BW.state.appState.tsa_enabled);
@@ -187,6 +195,7 @@
       document.title = BW.state.appMode === "test" ? "[TEST] BookWorkshop" : (BW.state.appMode === "guest" ? "[공용 PC 임시 모드] BookWorkshop" : "BookWorkshop");
       BW.tree.renderTree(null);
       BW.editor.clearScene("먼저 책 공방을 열어 주세요.");
+      BW.backup?.refreshServerConnectionUi?.();
       $("bookModal")?.classList.remove("hidden");
       return;
     }
@@ -232,6 +241,241 @@
 
   let serverConnectRetryTimer = null;
   let serverConnectAttempts = 0;
+
+  const serverWatch = {
+    timer: null,
+    busy: false,
+    switching: false,
+    lastProbeAt: 0,
+    consecutiveFailures: 0,
+    available: false,
+    availableUrl: "",
+    availableVersion: "",
+    availableAuthRequired: false,
+    dismissedSessionUrl: "",
+    baseIntervalMs: 30000,
+    maxIntervalMs: 60000,
+    initialDelayMs: 1500,
+    minEventGapMs: 3000,
+  };
+
+  function getSavedServerUrl() {
+    const raw = String(BW.state.appState?.server_url || BW.state.serverUrl || "").trim().replace(/\/+$/, "");
+    return /^https?:\/\//i.test(raw) ? raw : "";
+  }
+
+  function shouldWatchServerAvailability() {
+    if (BW.state.remoteMode) return false;
+    if (BW.state.appMode === "guest") return false;
+    if (BW.state.appState?.suppress_server_available_banner) return false;
+    const url = getSavedServerUrl();
+    if (!url) return false;
+    if (serverWatch.dismissedSessionUrl && serverWatch.dismissedSessionUrl === url) return false;
+    return true;
+  }
+
+  function renderServerAvailableBanner() {
+    const banner = $("serverAvailableBanner");
+    if (!banner) return;
+    const url = getSavedServerUrl();
+    const shouldShow = shouldWatchServerAvailability() && serverWatch.available && (!serverWatch.availableUrl || serverWatch.availableUrl === url);
+    banner.classList.toggle("hidden", !shouldShow);
+    if (!shouldShow) return;
+
+    const hostTxt = url.replace(/^https?:\/\//i, "");
+    const verTxt = serverWatch.availableVersion ? ` v${serverWatch.availableVersion}` : "";
+    const hasDirty = Boolean(BW.state.hasBook && BW.state.localHasUnbackedChanges);
+    const canBackup = Boolean(hasDirty && BW.state.gdriveSignedIn);
+    const textEl = $("serverAvailableText");
+    if (textEl) {
+      if (canBackup) {
+        textEl.textContent = `내 서버(${hostTxt}${verTxt})에 연결할 수 있습니다 · 로컬에 미백업 변경분이 있습니다.`;
+      } else if (hasDirty) {
+        textEl.textContent = `내 서버(${hostTxt}${verTxt})에 연결할 수 있습니다 · 로컬 변경분은 이 기기에 남아 있습니다.`;
+      } else {
+        textEl.textContent = `내 서버(${hostTxt}${verTxt})에 연결할 수 있습니다.`;
+      }
+    }
+    const backupBtn = $("serverAvailableBackupSwitchBtn");
+    const switchBtn = $("serverAvailableSwitchBtn");
+    const dismissBtn = $("serverAvailableDismissBtn");
+    const suppressBtn = $("serverAvailableSuppressBtn");
+    if (backupBtn) {
+      backupBtn.classList.toggle("hidden", !canBackup);
+      backupBtn.disabled = serverWatch.switching;
+      backupBtn.textContent = serverWatch.switching ? "백업 · 전환 중…" : "☁️ 로컬 백업 후 서버 전환";
+    }
+    if (switchBtn) {
+      switchBtn.disabled = serverWatch.switching;
+      switchBtn.classList.toggle("accent", !canBackup);
+      switchBtn.textContent = canBackup ? "🌐 바로 전환" : "🌐 서버로 전환";
+    }
+    if (dismissBtn) dismissBtn.disabled = serverWatch.switching;
+    if (suppressBtn) suppressBtn.disabled = serverWatch.switching;
+  }
+
+  function clearServerWatchTimer() {
+    if (serverWatch.timer !== null) {
+      clearTimeout(serverWatch.timer);
+      serverWatch.timer = null;
+    }
+  }
+
+  function stopServerAvailabilityWatch({ clearAvailable = true } = {}) {
+    clearServerWatchTimer();
+    if (clearAvailable) {
+      serverWatch.available = false;
+      serverWatch.availableUrl = "";
+      serverWatch.availableVersion = "";
+      serverWatch.availableAuthRequired = false;
+      serverWatch.consecutiveFailures = 0;
+    }
+    renderServerAvailableBanner();
+  }
+
+  function scheduleNextServerProbe(delayOverrideMs = null) {
+    clearServerWatchTimer();
+    if (!shouldWatchServerAvailability()) return;
+    if (document.hidden || document.visibilityState === "hidden") return;
+    const delay = delayOverrideMs !== null
+      ? Math.max(0, Number(delayOverrideMs))
+      : ((serverWatch.available || serverWatch.consecutiveFailures >= 2)
+        ? serverWatch.maxIntervalMs
+        : serverWatch.baseIntervalMs);
+    serverWatch.timer = setTimeout(() => {
+      serverWatch.timer = null;
+      probeSavedServerOnce({ force: true });
+    }, delay);
+  }
+
+  async function probeSavedServerOnce({ force = false } = {}) {
+    if (!shouldWatchServerAvailability()) {
+      stopServerAvailabilityWatch({ clearAvailable: true });
+      return false;
+    }
+    if (document.hidden || document.visibilityState === "hidden") {
+      clearServerWatchTimer();
+      return false;
+    }
+    if (serverWatch.busy || serverWatch.switching) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      if (serverWatch.available) {
+        serverWatch.available = false;
+        renderServerAvailableBanner();
+      }
+      scheduleNextServerProbe();
+      return false;
+    }
+    const now = Date.now();
+    if (!force && serverWatch.lastProbeAt > 0 && (now - serverWatch.lastProbeAt) < serverWatch.minEventGapMs) {
+      return false;
+    }
+
+    const targetUrl = getSavedServerUrl();
+    serverWatch.busy = true;
+    serverWatch.lastProbeAt = now;
+    try {
+      const res = await BW.api.callApi("test_server_connection", targetUrl, 1.5);
+      if (!shouldWatchServerAvailability() || getSavedServerUrl() !== targetUrl) {
+        stopServerAvailabilityWatch({ clearAvailable: true });
+        return false;
+      }
+      const wasAvailable = serverWatch.available;
+      if (res && res.ok) {
+        serverWatch.consecutiveFailures = 0;
+        serverWatch.available = true;
+        serverWatch.availableUrl = targetUrl;
+        serverWatch.availableVersion = String(res.version || "");
+        serverWatch.availableAuthRequired = Boolean(res.auth_required);
+        renderServerAvailableBanner();
+        if (!wasAvailable && BW.state.activeView !== "write") {
+          showToast("🟢 내 서버에 연결할 수 있습니다.", "info");
+        }
+        scheduleNextServerProbe();
+        return true;
+      }
+      serverWatch.consecutiveFailures += 1;
+      if (serverWatch.available) {
+        serverWatch.available = false;
+        renderServerAvailableBanner();
+      }
+      scheduleNextServerProbe();
+      return false;
+    } catch (_err) {
+      serverWatch.consecutiveFailures += 1;
+      if (serverWatch.available) {
+        serverWatch.available = false;
+        renderServerAvailableBanner();
+      }
+      scheduleNextServerProbe();
+      return false;
+    } finally {
+      serverWatch.busy = false;
+    }
+  }
+
+  function refreshServerAvailabilityWatch({ immediate = false, clearDismiss = false } = {}) {
+    if (clearDismiss) {
+      serverWatch.dismissedSessionUrl = "";
+    }
+    if (!shouldWatchServerAvailability()) {
+      stopServerAvailabilityWatch({ clearAvailable: true });
+      return;
+    }
+    if (immediate) {
+      clearServerWatchTimer();
+      probeSavedServerOnce({ force: true });
+    } else {
+      scheduleNextServerProbe(serverWatch.initialDelayMs);
+    }
+  }
+
+  async function switchToSavedServerFromBanner({ backupFirst = false } = {}) {
+    if (serverWatch.switching) return;
+    const targetUrl = getSavedServerUrl();
+    if (!targetUrl) return;
+    if (!backupFirst && BW.state.hasBook && BW.state.localHasUnbackedChanges) {
+      const ok = await BW.ui.confirmDialog({
+        title: "백업 없이 서버로 전환할까요?",
+        message: "로컬에 아직 Google Drive로 백업되지 않은 변경분이 있습니다.\n그대로 전환해도 로컬 파일은 이 기기에 남지만, 서버 journal.db에는 자동으로 합쳐지지 않습니다.",
+        confirmText: "바로 서버로 전환",
+        cancelText: "취소",
+      });
+      if (!ok) return;
+    }
+
+    serverWatch.switching = true;
+    clearServerWatchTimer();
+    renderServerAvailableBanner();
+    try {
+      try {
+        if (BW.editor?.flushCurrent) await BW.editor.flushCurrent();
+      } catch (_err) {
+        // Ignore transient flush failure
+      }
+      if (backupFirst) {
+        const backupRes = await BW.api.callApi("run_gdrive_backup", "manual");
+        if (!backupRes || !backupRes.ok) {
+          showToast(backupRes?.error || "로컬 백업에 실패해 전환을 취소했습니다.", "error");
+          return;
+        }
+        BW.state.localHasUnbackedChanges = false;
+      }
+      stopServerAvailabilityWatch({ clearAvailable: true });
+      BW.editor?.stopOfflineWatch?.();
+      BW.editor?.stopEditLockTimers?.();
+      const swRes = await BW.api.callApi("set_server_connection", "server", targetUrl);
+      if (!swRes || !swRes.ok) {
+        showToast(swRes?.error || "서버 연결 전환 실패", "error");
+        return;
+      }
+      showToast("내 서버 모드로 전환했습니다.", "success");
+      await BW.app?.reloadFromBackend?.();
+    } finally {
+      serverWatch.switching = false;
+      renderServerAvailableBanner();
+    }
+  }
 
   function stopServerConnectRetry() {
     if (serverConnectRetryTimer !== null) {
@@ -1075,6 +1319,31 @@
       }
     });
 
+    // Local-mode server availability banner handlers
+    $("serverAvailableBackupSwitchBtn")?.addEventListener("click", () => {
+      switchToSavedServerFromBanner({ backupFirst: true });
+    });
+    $("serverAvailableSwitchBtn")?.addEventListener("click", () => {
+      switchToSavedServerFromBanner({ backupFirst: false });
+    });
+    $("serverAvailableDismissBtn")?.addEventListener("click", () => {
+      serverWatch.dismissedSessionUrl = getSavedServerUrl();
+      stopServerAvailabilityWatch({ clearAvailable: true });
+    });
+    $("serverAvailableSuppressBtn")?.addEventListener("click", async () => {
+      const res = await BW.api.callApi("set_server_banner_suppressed", true);
+      if (!res || !res.ok) {
+        return showToast(res?.error || "알림 숨김 설정 저장 실패", "error");
+      }
+      if (BW.state.appState) {
+        BW.state.appState.suppress_server_available_banner = true;
+      }
+      const notifyChk = $("serverAvailableNotifyChk");
+      if (notifyChk) notifyChk.checked = false;
+      stopServerAvailabilityWatch({ clearAvailable: true });
+      showToast("서버 연결 알림을 더 이상 띄우지 않습니다. 설정(6. 내 서버 연결 모드)에서 다시 켤 수 있습니다.", "info");
+    });
+
     // Startup Google Login modal handlers
     const dismissStartupLoginModal = () => {
       $("googleLoginModal")?.classList.add("hidden");
@@ -1135,12 +1404,18 @@
     });
 
     document.addEventListener("visibilitychange", () => {
+      if (document.hidden || document.visibilityState === "hidden") {
+        clearServerWatchTimer();
+        return;
+      }
       if (document.visibilityState === "visible") {
         syncGdriveAuthOnResume();
         if (BW.state.remoteMode) {
           BW.editor?.refreshEditLockStatus?.();
           if (BW.editor?.hasUnsentChanges?.()) BW.editor?.kickOfflineSync?.();
           else BW.editor?.checkServerRevisionOnResume?.();
+        } else {
+          probeSavedServerOnce();
         }
       }
     });
@@ -1152,12 +1427,16 @@
             showToast("네트워크가 복구되어 오프라인 편집본을 동기화합니다.", "info");
           }
           BW.editor?.kickOfflineSync?.();
+        } else {
+          probeSavedServerOnce({ force: true });
         }
       });
       window.addEventListener("focus", () => {
         syncGdriveAuthOnResume();
         if (BW.state.remoteMode) {
           BW.editor?.refreshEditLockStatus?.();
+        } else {
+          probeSavedServerOnce();
         }
       });
     }
@@ -1501,6 +1780,17 @@
     setMobileKeyboardOpen,
     handleAndroidBack,
     syncGdriveAuthOnResume,
+    refreshServerAvailabilityWatch,
+    stopServerAvailabilityWatch,
+    probeSavedServerOnce,
+    updateServerAvailableBannerText: renderServerAvailableBanner,
+    setServerProbeConfig: (cfg) => {
+      if (!cfg || typeof cfg !== "object") return;
+      if (Number.isFinite(cfg.baseIntervalMs)) serverWatch.baseIntervalMs = Math.max(10, Number(cfg.baseIntervalMs));
+      if (Number.isFinite(cfg.maxIntervalMs)) serverWatch.maxIntervalMs = Math.max(10, Number(cfg.maxIntervalMs));
+      if (Number.isFinite(cfg.initialDelayMs)) serverWatch.initialDelayMs = Math.max(0, Number(cfg.initialDelayMs));
+      if (Number.isFinite(cfg.minEventGapMs)) serverWatch.minEventGapMs = Math.max(0, Number(cfg.minEventGapMs));
+    },
     loadRemoteBooks: () => _loadRemoteBooks(),
     reloadFromBackend: async () => {
       const boot = await BW.api.callApi("get_bootstrap");
