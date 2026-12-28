@@ -62,11 +62,11 @@ def clear_pending_backup(book_dir: Path) -> None:
 
 def _safe_remote_name(name: str) -> str:
     cleaned = _INVALID_NAME_RE.sub("_", str(name or "")).strip().strip(".")
-    return re.sub(r"\s+", " ", cleaned)[:100] or "BookWorkshop"
+    return re.sub(r"\s+", " ", cleaned)[:100] or "Leonor"
 
 
-def normalize_drive_path(raw: str, default: str = "BookWorkshop_Backup") -> list[str]:
-    """Convert 'BookWorkshop_Backup' or legacy 'gdrive:BookWorkshop_Backup' into clean Drive path segments."""
+def normalize_drive_path(raw: str, default: str = "Leonor_Backup") -> list[str]:
+    """Convert 'Leonor_Backup' or legacy 'gdrive:Leonor_Backup' into clean Drive path segments."""
     text = str(raw or "").strip()
     if ":" in text and not text.lower().startswith("http"):
         _, text = text.split(":", 1)
@@ -141,7 +141,7 @@ def _restore_remote_parts_into_dir(
 
 
 def list_remote_books(
-    remote_base: str = "BookWorkshop_Backup",
+    remote_base: str = "Leonor_Backup",
     *,
     client: Any = None,
 ) -> dict[str, Any]:
@@ -222,7 +222,7 @@ class GDriveBackupManager:
         editor_store: EditorStore,
         export_manager: Any = None,
         *,
-        remote_base: str = "BookWorkshop_Backup",
+        remote_base: str = "Leonor_Backup",
         library_remote: str = "서재",
         client: Any = None,
         tsa_requester: Callable[..., dict[str, Any]] | None = None,
@@ -231,7 +231,7 @@ class GDriveBackupManager:
         self.book_manager = book_manager
         self.editor_store = editor_store
         self.export_manager = export_manager
-        self.remote_base = "/".join(normalize_drive_path(remote_base, "BookWorkshop_Backup"))
+        self.remote_base = "/".join(normalize_drive_path(remote_base, "Leonor_Backup"))
         self.library_remote = "/".join(normalize_drive_path(library_remote, "서재"))
         self.client = client
         self._tsa_requester = tsa_requester
@@ -242,7 +242,7 @@ class GDriveBackupManager:
     def book_remote_parts(self) -> list[str]:
         book = self.book_manager.get_book()
         title = _safe_remote_name(book.get("title") or self.book_dir.name)
-        return [*normalize_drive_path(self.remote_base, "BookWorkshop_Backup"), title]
+        return [*normalize_drive_path(self.remote_base, "Leonor_Backup"), title]
 
     def book_remote_root(self) -> str:
         return "/".join(self.book_remote_parts())

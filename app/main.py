@@ -133,7 +133,7 @@ class WorkshopAPI:
         )
         if self.app_mode == "test" and not self.app_state.state_path.is_file():
             self.app_state.update(
-                backup_remote="BookWorkshop_Backup_Test",
+                backup_remote="Leonor_Backup_Test",
                 library_remote="서재_테스트",
                 auto_check_updates=False,
             )
@@ -346,7 +346,7 @@ class WorkshopAPI:
             self.book_manager,
             store,
             self.export_manager,
-            remote_base=str(state.get("backup_remote") or "BookWorkshop_Backup"),
+            remote_base=str(state.get("backup_remote") or "Leonor_Backup"),
             library_remote=str(state.get("library_remote") or "서재"),
             client=self.gdrive_client,
         )
@@ -1022,7 +1022,7 @@ class WorkshopAPI:
                 raw = gzip.decompress(raw)
             parsed = json.loads(raw.decode("utf-8"))
             if not isinstance(parsed, dict) or not parsed.get("ok") or parsed.get("mode") != "server":
-                return self._err("BookWorkshop 서버 응답(/api/health)이 올바르지 않습니다.")
+                return self._err("Leonor 서버 응답(/api/health)이 올바르지 않습니다.")
             return self._ok(
                 normalized_url=norm_url,
                 version=str(parsed.get("version") or ""),
@@ -1787,7 +1787,7 @@ class WorkshopAPI:
                     ) if self.backup_scheduler is not None else False
                 else:
                     cinfo = self.gdrive_client.status_info()
-                    rbase = "/".join(normalize_drive_path(str(state.get("backup_remote") or "BookWorkshop_Backup"), "BookWorkshop_Backup"))
+                    rbase = "/".join(normalize_drive_path(str(state.get("backup_remote") or "Leonor_Backup"), "Leonor_Backup"))
                     lbase = "/".join(normalize_drive_path(str(state.get("library_remote") or "서재"), "서재"))
                     status = {
                         **cinfo,
@@ -1823,7 +1823,7 @@ class WorkshopAPI:
                     raise ValueError("설정 형식이 올바르지 않습니다.")
                 updates: dict[str, Any] = {}
                 if "backup_remote" in payload and str(payload["backup_remote"]).strip():
-                    updates["backup_remote"] = "/".join(normalize_drive_path(str(payload["backup_remote"]), "BookWorkshop_Backup"))
+                    updates["backup_remote"] = "/".join(normalize_drive_path(str(payload["backup_remote"]), "Leonor_Backup"))
                 if "library_remote" in payload and str(payload["library_remote"]).strip():
                     updates["library_remote"] = "/".join(normalize_drive_path(str(payload["library_remote"]), "서재"))
                 if "sync_library_enabled" in payload:
@@ -1836,7 +1836,7 @@ class WorkshopAPI:
                     updates["tsa_enabled"] = bool(payload["tsa_enabled"])
                 state = self.app_state.update(**updates)
                 if self.backup_manager is not None:
-                    self.backup_manager.remote_base = "/".join(normalize_drive_path(str(state["backup_remote"]), "BookWorkshop_Backup"))
+                    self.backup_manager.remote_base = "/".join(normalize_drive_path(str(state["backup_remote"]), "Leonor_Backup"))
                     self.backup_manager.library_remote = "/".join(normalize_drive_path(str(state["library_remote"]), "서재"))
                 return self.get_backup_status()
             except Exception as exc:
@@ -1989,7 +1989,7 @@ class WorkshopAPI:
     def list_remote_books(self) -> dict[str, Any]:
         try:
             with self._lock:
-                remote_base = str(self.app_state.load().get("backup_remote") or "BookWorkshop_Backup")
+                remote_base = str(self.app_state.load().get("backup_remote") or "Leonor_Backup")
             return list_remote_books_op(remote_base, client=self.gdrive_client)
         except Exception as exc:
             return self._err(exc)
@@ -1997,7 +1997,7 @@ class WorkshopAPI:
     def restore_remote_book(self, book_slug: str, target_folder: str = "") -> dict[str, Any]:
         try:
             with self._lock:
-                remote_base = str(self.app_state.load().get("backup_remote") or "BookWorkshop_Backup")
+                remote_base = str(self.app_state.load().get("backup_remote") or "Leonor_Backup")
                 clean_target = str(target_folder or "").strip()
                 dest = Path(clean_target) if clean_target else allocate_book_dir(self.books_dir, book_slug)
             res = restore_remote_book_op(remote_base, book_slug, dest, client=self.gdrive_client)
@@ -2052,7 +2052,7 @@ class WorkshopAPI:
                     save_dialog,
                     directory=str(bm.book_dir / "exports"),
                     save_filename=f"{slug}_portable.zip",
-                    file_types=("BookWorkshop ZIP (*.zip)",),
+                    file_types=("Leonor ZIP (*.zip)",),
                 )
                 if not picked:
                     return self._ok(cancelled=True)
@@ -2073,7 +2073,7 @@ class WorkshopAPI:
                 picked = win.create_file_dialog(
                     open_dialog,
                     allow_multiple=False,
-                    file_types=("BookWorkshop ZIP (*.zip)",),
+                    file_types=("Leonor ZIP (*.zip)",),
                 )
                 if not picked:
                     return self._ok(cancelled=True)
@@ -2830,7 +2830,7 @@ def run_background_backup(
             bm,
             store,
             exp_mgr,
-            remote_base=str(state.get("backup_remote") or "BookWorkshop_Backup"),
+            remote_base=str(state.get("backup_remote") or "Leonor_Backup"),
             library_remote=str(state.get("library_remote") or "서재"),
             client=client,
             tsa_requester=tsa_requester,

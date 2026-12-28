@@ -206,7 +206,7 @@
     if (!BW.state.hasBook) {
       BW.state.book = null;
       BW.state.activeSceneId = null;
-      document.title = BW.state.appMode === "test" ? "[TEST] BookWorkshop" : (BW.state.appMode === "guest" ? "[공용 PC 임시 모드] BookWorkshop" : "BookWorkshop");
+      document.title = BW.state.appMode === "test" ? "[TEST] Leonor" : (BW.state.appMode === "guest" ? "[공용 PC 임시 모드] Leonor" : "Leonor");
       BW.tree.renderTree(null);
       BW.editor.clearScene("먼저 책 공방을 열어 주세요.");
       BW.backup?.refreshServerConnectionUi?.();
@@ -217,8 +217,8 @@
     }
 
     document.title = data.book?.title
-      ? `${BW.state.appMode === "test" ? "[TEST] " : (BW.state.appMode === "guest" ? "[공용 PC] " : "")}BookWorkshop — ${data.book.title}`
-      : "BookWorkshop";
+      ? `${BW.state.appMode === "test" ? "[TEST] " : (BW.state.appMode === "guest" ? "[공용 PC] " : "")}Leonor — ${data.book.title}`
+      : "Leonor";
     BW.state.editorPrefs = data.editor_prefs;
     BW.state.textTransforms = data.text_transforms;
     applyEditorPrefsToCss(data.editor_prefs?.effective);
@@ -1980,7 +1980,7 @@
     } catch (err) {
       clearBootModeAttr();
       signalStartupUiReady();
-      console.error("BookWorkshop init failed:", err);
+      console.error("Leonor init failed:", err);
       const heading = $("bookTitleHeading");
       if (heading) heading.textContent = "초기화 오류";
       showToast(`초기화 오류: ${err && err.message ? err.message : err}`, "error");

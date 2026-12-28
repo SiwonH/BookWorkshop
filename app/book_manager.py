@@ -156,7 +156,7 @@ def import_book_zip(zip_path: Path, target_dir: Path) -> dict[str, Any]:
         members = zf.infolist()
         names = {m.filename.replace("\\", "/") for m in members if not m.is_dir()}
         if "book.json" not in names:
-            raise ValueError("올바른 BookWorkshop 책 묶음(.zip)이 아닙니다: book.json 누락")
+            raise ValueError("올바른 Leonor 책 묶음(.zip)이 아닙니다: book.json 누락")
         for info in members:
             rel = info.filename.replace("\\", "/")
             if not rel or rel.startswith("/") or ":" in rel.split("/")[0]:
@@ -287,8 +287,8 @@ class SingleInstanceLock:
         self._acquired = False
 
     @staticmethod
-    def focus_existing_window(title_substring: str = "BookWorkshop") -> bool:
-        """Bring an already-running BookWorkshop window to the foreground on Windows."""
+    def focus_existing_window(title_substring: str = "Leonor") -> bool:
+        """Bring an already-running Leonor window to the foreground on Windows."""
         if sys.platform != "win32":
             return False
         try:
@@ -338,7 +338,7 @@ class AppStateStore:
             "recent_books": [],
             "theme": "light",
             "palette": "pink",
-            "backup_remote": "BookWorkshop_Backup",
+            "backup_remote": "Leonor_Backup",
             "library_remote": "서재",
             "sync_library_enabled": False,
             "auto_backup_on_close": True,
@@ -384,6 +384,16 @@ class AppStateStore:
                 state["client_mode"] = "local"
             state["server_url"] = str(state.get("server_url") or "").strip()
             state["suppress_server_available_banner"] = bool(state.get("suppress_server_available_banner", False))
+            raw_backup = str(state.get("backup_remote") or "").strip()
+            migrated_backup = False
+            if raw_backup in ("", "BookWorkshop_Backup", "gdrive:BookWorkshop_Backup"):
+                state["backup_remote"] = "Leonor_Backup"
+                migrated_backup = raw_backup in ("BookWorkshop_Backup", "gdrive:BookWorkshop_Backup")
+            if migrated_backup and self.state_path.is_file():
+                try:
+                    atomic_write_json(self.state_path, state)
+                except OSError:
+                    pass
             return state
 
     def save(self, state: dict[str, Any]) -> dict[str, Any]:

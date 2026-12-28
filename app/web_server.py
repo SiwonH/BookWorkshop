@@ -461,7 +461,7 @@ class BookWorkshopWebServer:
                     {
                         "ok": False,
                         "api_only": True,
-                        "error": "BookWorkshop API 전용 서버입니다. PC 또는 Android 앱으로 연결하세요.",
+                        "error": "Leonor API 전용 서버입니다. PC 또는 Android 앱으로 연결하세요.",
                     },
                 )
 
@@ -593,7 +593,7 @@ class BookWorkshopWebServer:
 
 
 def _parse_server_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="BookWorkshop headless DB/API server")
+    parser = argparse.ArgumentParser(description="Leonor headless DB/API server")
     parser.add_argument("--server", action="store_true", help="Accepted when forwarded from app.main")
     parser.add_argument("--host", default=os.environ.get("BOOKWORKSHOP_SERVER_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("BOOKWORKSHOP_SERVER_PORT", "8090")))
@@ -632,7 +632,7 @@ def run_server(argv: list[str] | None = None) -> int:
 
     host, port = srv.start(background=False)
     print(
-        f"BookWorkshop v{APP_VERSION} API server listening on http://{host}:{port} "
+        f"Leonor v{APP_VERSION} API server listening on http://{host}:{port} "
         f"(api-only, auth={'on' if srv.auth.enabled else 'off'})",
         flush=True,
     )

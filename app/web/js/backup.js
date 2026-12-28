@@ -366,7 +366,7 @@
       $("gdrivePublicPcChk").checked = Boolean(st.public_pc_mode);
     }
 
-    if ($("backupRemoteInput")) $("backupRemoteInput").value = cfg.backup_remote || "BookWorkshop_Backup";
+    if ($("backupRemoteInput")) $("backupRemoteInput").value = cfg.backup_remote || "Leonor_Backup";
     if ($("backupAutoCloseChk")) $("backupAutoCloseChk").checked = cfg.auto_backup_on_close !== false;
     if ($("backupIntervalInput")) $("backupIntervalInput").value = cfg.auto_backup_interval_min ?? 15;
     if ($("backupLibrarySyncChk")) $("backupLibrarySyncChk").checked = Boolean(cfg.sync_library_enabled);

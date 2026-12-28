@@ -578,7 +578,7 @@ class GDriveClient:
                 f"<a href='{html.escape(deep_url, quote=True)}' "
                 "style='display:inline-block;padding:14px 26px;background:#e06c88;color:#ffffff;"
                 "text-decoration:none;border-radius:12px;font-size:16px;font-weight:700;'>"
-                "BookWorkshop으로 돌아가기</a></p>"
+                "Leonor로 돌아가기</a></p>"
                 f"{redirect_script}"
             )
 
@@ -590,7 +590,7 @@ class GDriveClient:
                 body = (
                     "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
                     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-                    "<title>BookWorkshop Google 로그인</title></head>"
+                    "<title>Leonor Google 로그인</title></head>"
                     "<body style='font-family:sans-serif;padding:36px 20px;text-align:center;line-height:1.6;'>"
                     f"{inner_html}</body></html>"
                 ).encode("utf-8")
@@ -615,7 +615,7 @@ class GDriveClient:
                     if handled[0]:
                         already_msg = (
                             "<h2>처리 중이거나 완료되었습니다</h2>"
-                            "<p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
+                            "<p>이 브라우저 창을 닫고 Leonor로 돌아가세요.</p>"
                             + _return_markup("ok", auto_redirect=True)
                         )
                         self._send_html(200, already_msg)
@@ -634,7 +634,7 @@ class GDriveClient:
                     inner = (
                         "<h2>Google 로그인 실패</h2>"
                         f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
-                        "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                        "<p>이 브라우저 창을 닫고 Leonor에서 다시 시도해 주세요.</p>"
                         + _return_markup("error", auto_redirect=False)
                     )
                     self._send_html(200, inner)
@@ -649,7 +649,7 @@ class GDriveClient:
                     inner = (
                         "<h2>Google 로그인 실패</h2>"
                         f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
-                        "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                        "<p>이 브라우저 창을 닫고 Leonor에서 다시 시도해 주세요.</p>"
                         + _return_markup("error", auto_redirect=False)
                     )
                     self._send_html(200, inner)
@@ -664,7 +664,7 @@ class GDriveClient:
                     inner = (
                         "<h2>Google 로그인 실패</h2>"
                         f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
-                        "<p>이 브라우저 창을 닫고 BookWorkshop에서 다시 시도해 주세요.</p>"
+                        "<p>이 브라우저 창을 닫고 Leonor에서 다시 시도해 주세요.</p>"
                         + _return_markup("error", auto_redirect=False)
                     )
                     self._send_html(200, inner)
@@ -685,7 +685,7 @@ class GDriveClient:
                     inner = (
                         "<h2>✓ Google 로그인이 완료되었습니다</h2>"
                         f"{email_txt}"
-                        "<p>이 브라우저 창을 닫고 BookWorkshop으로 돌아가세요.</p>"
+                        "<p>이 브라우저 창을 닫고 Leonor로 돌아가세요.</p>"
                         + _return_markup("ok", auto_redirect=True)
                     )
                 except Exception as exc:
@@ -704,7 +704,7 @@ class GDriveClient:
                         outcome["network_hint"] = str(exc)
                         inner = (
                             "<h2>인증 코드를 받았습니다</h2>"
-                            "<p>이 브라우저 창을 닫고 BookWorkshop 앱으로 돌아가면 Google Drive 연결이 자동으로 마무리됩니다.</p>"
+                            "<p>이 브라우저 창을 닫고 Leonor 앱으로 돌아가면 Google Drive 연결이 자동으로 마무리됩니다.</p>"
                             + _return_markup("pending", auto_redirect=True)
                         )
                     else:
@@ -715,7 +715,7 @@ class GDriveClient:
                         inner = (
                             "<h2>Google 로그인 실패</h2>"
                             f"<pre style='white-space:pre-wrap;word-break:break-word;background:#f5f5f5;padding:12px;border-radius:8px;text-align:left;'>{html.escape(err_msg)}</pre>"
-                            "<p>이 브라우저 창을 닫고 BookWorkshop에서 오류 내용을 확인한 뒤 다시 시도해 주세요.</p>"
+                            "<p>이 브라우저 창을 닫고 Leonor에서 오류 내용을 확인한 뒤 다시 시도해 주세요.</p>"
                             + _return_markup("error", auto_redirect=False)
                         )
 

@@ -25,7 +25,7 @@ def u16_len(s: str) -> int:
     return len(s.encode("utf-16-le")) // 2
 
 
-def safe_report_name(value: str, fallback: str = "BookWorkshop") -> str:
+def safe_report_name(value: str, fallback: str = "Leonor") -> str:
     cleaned = _INVALID_FILENAME_RE.sub("_", str(value or "")).strip().strip(".")
     cleaned = re.sub(r"\s+", " ", cleaned)[:80]
     return cleaned or fallback
@@ -1112,7 +1112,7 @@ class ReplayStore:
             raise RuntimeError("내보낼 타자 기록이 아직 없습니다.")
 
         daily_proofs = self._collect_embedded_daily_proofs()
-        book_title = str(book.get("title") or "BookWorkshop")
+        book_title = str(book.get("title") or "Leonor")
         html_doc = self._render_standalone_html(
             report_title=f"{book_title} — 전체 원고 AI 미사용 증명서",
             book_meta=book,

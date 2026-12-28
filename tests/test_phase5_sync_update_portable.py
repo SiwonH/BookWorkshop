@@ -147,12 +147,12 @@ class TestPhase5Features(unittest.TestCase):
             st1.close()
 
             # PC 2 (fresh empty PC, NO book open): list remote books and restore by slug
-            listed = list_remote_books("BookWorkshop_Backup", client=client)
+            listed = list_remote_books("Leonor_Backup", client=client)
             self.assertTrue(listed["ok"], listed)
             self.assertEqual([b["slug"] for b in listed["books"]], ["장거리 여행"])
 
             pc2_dir = tmp_dir / "pc2_book"
-            rest = restore_remote_book_by_slug("BookWorkshop_Backup", "장거리 여행", pc2_dir, client=client)
+            rest = restore_remote_book_by_slug("Leonor_Backup", "장거리 여행", pc2_dir, client=client)
             self.assertTrue(rest["ok"], rest)
 
             bm2 = BookManager()
@@ -176,7 +176,7 @@ class TestPhase5Features(unittest.TestCase):
             self.assertTrue(up2["ok"], up2)
             st2.close()
 
-            db_dir = remote_root / "BookWorkshop_Backup" / "장거리 여행" / "db"
+            db_dir = remote_root / "Leonor_Backup" / "장거리 여행" / "db"
             newer_db = db_dir / "journal_2099-01-01_000000.db"
             shutil.copy2(next(db_dir.glob("journal_*.db")), newer_db)
 
@@ -1190,7 +1190,7 @@ class TestPhase5Features(unittest.TestCase):
                 captured["thread"].join(timeout=5.0)
                 self.assertTrue(first["ok"], first)
                 self.assertTrue(first["pending_foreground"])
-                self.assertIn("BookWorkshop 앱으로 돌아가면", str(captured["body"]))
+                self.assertIn("Leonor 앱으로 돌아가면", str(captured["body"]))
                 self.assertFalse(api.gdrive_auth.token_path.is_file())
                 self.assertTrue(api.gdrive_client.status_info()["pending_login"])
 
@@ -1236,7 +1236,7 @@ class TestPhase5Features(unittest.TestCase):
                 body_html = str(captured["body"])
                 self.assertIn("bookworkshop://oauth-return?status=pending", body_html)
                 self.assertIn("window.location.href", body_html)
-                self.assertIn("BookWorkshop으로 돌아가기", body_html)
+                self.assertIn("Leonor로 돌아가기", body_html)
                 self.assertTrue((global_dir / "gdrive_pending_oauth.json").is_file())
             finally:
                 api1.shutdown()

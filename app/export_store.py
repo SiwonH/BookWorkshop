@@ -536,7 +536,7 @@ class ExportManager:
 
         doc.core_properties.title = data["title"]
         doc.core_properties.author = data["author"]
-        doc.core_properties.comments = "BookWorkshop Lite"
+        doc.core_properties.comments = "Leonor"
         doc.save(path)
 
     @staticmethod

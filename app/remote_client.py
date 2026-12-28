@@ -253,7 +253,7 @@ class RemoteServerClient:
             decoded = _decode_response_bytes(raw, encoding)
             parsed = json.loads(decoded.decode("utf-8"))
             if not isinstance(parsed, dict) or not parsed.get("ok") or parsed.get("mode") != "server":
-                return {"ok": False, "network_error": True, "error": "BookWorkshop 서버 응답(/api/health)이 올바르지 않습니다."}
+                return {"ok": False, "network_error": True, "error": "Leonor 서버 응답(/api/health)이 올바르지 않습니다."}
             return {
                 "ok": True,
                 "version": str(parsed.get("version") or ""),

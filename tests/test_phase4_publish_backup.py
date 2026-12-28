@@ -270,7 +270,7 @@ class TestPhase4PublishAndBackup(unittest.TestCase):
             st = mgr.check_status()
             self.assertTrue(st["available"])
 
-            db_dir = remote_fs / "BookWorkshop_Backup" / "그림자의 계절" / "db"
+            db_dir = remote_fs / "Leonor_Backup" / "그림자의 계절" / "db"
             db_dir.mkdir(parents=True, exist_ok=True)
             for idx in range(3):
                 (db_dir / f"journal_2026-12-0{idx + 1}_100000.db").write_bytes(b"old")
@@ -285,7 +285,7 @@ class TestPhase4PublishAndBackup(unittest.TestCase):
             self.assertIn(res["backup"]["db_filename"], remaining_dbs)
 
             # Verify daily/ archive includes .tsr + .tsq + proof_manifest.json + manuscripts
-            daily_dir = remote_fs / "BookWorkshop_Backup" / "그림자의 계절" / "daily" / "2026-12-07"
+            daily_dir = remote_fs / "Leonor_Backup" / "그림자의 계절" / "daily" / "2026-12-07"
             self.assertTrue((daily_dir / "book.json").is_file())
             self.assertTrue((daily_dir / "proof" / "proof_manifest.tsr").is_file())
             self.assertTrue((daily_dir / "proof" / "proof_manifest.json").is_file())
@@ -368,6 +368,15 @@ class TestPhase4PublishAndBackup(unittest.TestCase):
             self.assertEqual(cfg["settings"]["backup_remote"], "CustomBackup")
             self.assertEqual(cfg["settings"]["auto_backup_interval_min"], 30)
             self.assertTrue(cfg["settings"]["sync_library_enabled"])
+
+            # Verify legacy BookWorkshop_Backup auto-migrates to Leonor_Backup, custom names stay intact
+            from app.book_manager import AppStateStore
+            st_legacy = AppStateStore(Path(tmp) / "legacy_global")
+            st_legacy.save({"backup_remote": "BookWorkshop_Backup"})
+            self.assertEqual(st_legacy.load()["backup_remote"], "Leonor_Backup")
+            st_custom = AppStateStore(Path(tmp) / "custom_global")
+            st_custom.save({"backup_remote": "MyCustomBackup"})
+            self.assertEqual(st_custom.load()["backup_remote"], "MyCustomBackup")
 
             api.shutdown()
 
