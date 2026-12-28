@@ -24,6 +24,9 @@
     redoStack: [],
     searchMatches: [],
     searchIdx: -1,
+    searchComposing: false,
+    searchCommitTimer: null,
+    lastSearchQuery: "",
     openSceneGen: 0,
     activeChapterEditor: null, // used when cursor is inside continuous chapter view
     continuousEditors: [],
@@ -1375,6 +1378,8 @@
     const query = $("searchQueryInput")?.value || "";
     const enableJosa = Boolean($("searchJosaChk")?.checked);
     const caseSensitive = Boolean($("searchCaseChk")?.checked);
+    const hadMatches = editorState.searchMatches.length > 0;
+    editorState.lastSearchQuery = query;
     const content = editorPlainText();
     const matches = [];
     if (query) {
@@ -1390,7 +1395,9 @@
     if (!matches.length) {
       editorState.searchIdx = -1;
       if (countEl) countEl.textContent = "0 / 0";
-      renderSingleEditor(content, editorState.lineIndents, 0, 0, { restoreSelection: false, keepScroll: true });
+      if (hadMatches) {
+        renderSingleEditor(content, editorState.lineIndents, 0, 0, { restoreSelection: false, keepScroll: true });
+      }
       return;
     }
     if (jumpIdx !== null) {
@@ -1408,18 +1415,27 @@
       showToast("장 이어 보기에서는 책 전체 찾기·바꾸기를 사용합니다.");
       return openBookReplaceModal();
     }
+    editorState.searchComposing = false;
+    clearTimeout(editorState.searchCommitTimer);
+    editorState.searchCommitTimer = null;
     $("searchBar")?.classList.remove("hidden");
     $("findBtn")?.classList.add("active");
     setSearchReplaceExpanded(Boolean(focusReplace));
     const target = focusReplace ? $("replaceQueryInput") : $("searchQueryInput");
     target?.focus();
-    runSingleSearch();
+    if (($("searchQueryInput")?.value || "") || editorState.searchMatches.length > 0) {
+      runSingleSearch();
+    }
   }
 
   function closeSearchBar() {
     const bar = $("searchBar");
     const wasOpen = Boolean(bar && !bar.classList.contains("hidden"));
     const hadMatches = editorState.searchMatches.length > 0;
+    editorState.searchComposing = false;
+    clearTimeout(editorState.searchCommitTimer);
+    editorState.searchCommitTimer = null;
+    editorState.lastSearchQuery = "";
     bar?.classList.add("hidden");
     setSearchReplaceExpanded(false);
     $("findBtn")?.classList.remove("active");
@@ -2199,11 +2215,47 @@
     });
     document.addEventListener("selectionchange", updateSelectionMetrics);
     $("searchCloseBtn")?.addEventListener("click", closeSearchBar);
-    $("searchQueryInput")?.addEventListener("input", () => runSingleSearch(0));
-    $("searchQueryInput")?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.isComposing) {
+    const searchInput = $("searchQueryInput");
+    searchInput?.addEventListener("compositionstart", () => {
+      editorState.searchComposing = true;
+      clearTimeout(editorState.searchCommitTimer);
+      editorState.searchCommitTimer = null;
+    });
+    searchInput?.addEventListener("compositionend", () => {
+      editorState.searchComposing = false;
+      clearTimeout(editorState.searchCommitTimer);
+      editorState.searchCommitTimer = setTimeout(() => {
+        editorState.searchCommitTimer = null;
+        if (!editorState.searchComposing) runSingleSearch(0);
+      }, 0);
+    });
+    searchInput?.addEventListener("input", (e) => {
+      if (
+        editorState.searchComposing ||
+        e?.isComposing ||
+        String(e?.inputType || "").toLowerCase().includes("composition")
+      ) {
+        return;
+      }
+      runSingleSearch(0);
+    });
+    searchInput?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        if (e.isComposing || editorState.searchComposing) {
+          clearTimeout(editorState.searchCommitTimer);
+          editorState.searchCommitTimer = setTimeout(() => {
+            editorState.searchCommitTimer = null;
+            editorState.searchComposing = false;
+            runSingleSearch(0);
+          }, 30);
+          return;
+        }
         e.preventDefault();
-        runSingleSearch(editorState.searchIdx + (e.shiftKey ? -1 : 1));
+        if (($("searchQueryInput")?.value || "") !== editorState.lastSearchQuery) {
+          runSingleSearch(0);
+        } else {
+          runSingleSearch(editorState.searchIdx + (e.shiftKey ? -1 : 1));
+        }
       } else if (e.key === "Escape") {
         e.preventDefault();
         closeSearchBar();
@@ -2220,8 +2272,18 @@
     });
     $("searchJosaChk")?.addEventListener("change", () => runSingleSearch(0));
     $("searchCaseChk")?.addEventListener("change", () => runSingleSearch(0));
-    $("searchPrevBtn")?.addEventListener("click", () => runSingleSearch(editorState.searchIdx - 1));
-    $("searchNextBtn")?.addEventListener("click", () => runSingleSearch(editorState.searchIdx + 1));
+    const stepSearchFromBtn = (delta) => {
+      editorState.searchComposing = false;
+      clearTimeout(editorState.searchCommitTimer);
+      editorState.searchCommitTimer = null;
+      if (($("searchQueryInput")?.value || "") !== editorState.lastSearchQuery) {
+        runSingleSearch(0);
+      } else {
+        runSingleSearch(editorState.searchIdx + delta);
+      }
+    };
+    $("searchPrevBtn")?.addEventListener("click", () => stepSearchFromBtn(-1));
+    $("searchNextBtn")?.addEventListener("click", () => stepSearchFromBtn(1));
     $("replaceOneBtn")?.addEventListener("click", replaceCurrentSingle);
     $("replaceSceneBtn")?.addEventListener("click", replaceAllInSceneBackend);
     $("openBookReplaceFromBarBtn")?.addEventListener("click", () => openBookReplaceModal());

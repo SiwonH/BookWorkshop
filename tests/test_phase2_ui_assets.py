@@ -662,6 +662,10 @@ vm.runInContext(bridgeCode, vm.createContext(sandbox), { filename: "bridge.js" }
         self.assertNotIn("checked", josa_tag.group(0), "#searchJosaChk must default to unchecked")
         self.assertIn('id="searchToggleReplaceBtn"', html)
         self.assertIn('id="searchReplaceRow"', html)
+        q_tag = re.search(r'<input[^>]*id="searchQueryInput"[^>]*>', html)
+        self.assertIsNotNone(q_tag, "Expected #searchQueryInput in index.html")
+        self.assertIn('type="text"', q_tag.group(0), "#searchQueryInput must use type=text for Android Korean IME")
+        self.assertNotIn('type="search"', q_tag.group(0))
 
         html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
         has_hidden = {}
@@ -799,8 +803,11 @@ const mockDoc = {
 };
 
 let editorFocusCount = 0;
+let editorRenderCount = 0;
 let addRangeCount = 0;
 byId.manuscriptEditor.focus = () => { editorFocusCount += 1; };
+const origReplaceChildren = byId.manuscriptEditor.replaceChildren.bind(byId.manuscriptEditor);
+byId.manuscriptEditor.replaceChildren = (...ns) => { editorRenderCount += 1; return origReplaceChildren(...ns); };
 
 const scenes = {
   sc_1: { content: "안녕하세요 하늘에서 빛이 내립니다.\n하늘빛이 고운 날 안녕을 말했다.", rev: 1, title: "1화" },
@@ -884,17 +891,26 @@ for (const rel of config.scripts) {
   for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
   await new Promise((r) => setTimeout(r, 40));
 
-  // --- Search verification ---
+  // --- Search & Korean IME verification ---
   const josaDefaultOff = byId.searchJosaChk.checked === false;
+  editorRenderCount = 0;
   await byId.findBtn.dispatchEvent({ type: "click" });
+  const noRenderOnEmptyOpen = editorRenderCount === 0;
   const replaceHiddenInitially = byId.searchReplaceRow.classList.contains("hidden");
   byId.editorScroll.scrollTop = 250;
   editorFocusCount = 0;
   addRangeCount = 0;
 
+  // Simulate Korean IME compositionstart -> composing input ("ㅎ"): zero DOM mutations allowed
+  await byId.searchQueryInput.dispatchEvent({ type: "compositionstart" });
+  byId.searchQueryInput.value = "ㅎ";
+  await byId.searchQueryInput.dispatchEvent({ type: "input", isComposing: true, inputType: "insertCompositionText" });
+  const noRenderDuringComposition = editorRenderCount === 0;
+
+  // Commit Korean syllable ("하") -> matches inside "안녕하세요", "하늘에서", "하늘빛이" (3 hits)
   byId.searchQueryInput.value = "하";
-  await byId.searchQueryInput.dispatchEvent({ type: "input" });
-  // Matches inside "안녕하세요", "하늘에서", "하늘빛이" => 3 partial hits
+  await byId.searchQueryInput.dispatchEvent({ type: "compositionend" });
+  await new Promise((r) => setTimeout(r, 20));
   const partialMatchCount1 = byId.searchCountText.textContent === "1 / 3";
   const allMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit");
   const curMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
@@ -905,9 +921,12 @@ for (const rel of config.scripts) {
   const curMarks2 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
   const currentHighlight2 = curMarks2.length === 1 && curMarks2[0].dataset.searchIdx === "1";
 
+  // Clicking Next right after typing a fresh Korean query ("안녕") lands on match 1, then match 2
   byId.searchQueryInput.value = "안녕";
-  await byId.searchQueryInput.dispatchEvent({ type: "input" });
+  await byId.searchNextBtn.dispatchEvent({ type: "click" });
   const substringAnnyeongOk = byId.searchCountText.textContent === "1 / 2";
+  await byId.searchNextBtn.dispatchEvent({ type: "click" });
+  const nextAfterFreshQueryOk = byId.searchCountText.textContent === "2 / 2";
   const noFocusStealOrSelection = editorFocusCount === 0 && addRangeCount === 0;
 
   // Replace toggle expands & collapses #searchReplaceRow
@@ -970,12 +989,15 @@ for (const rel of config.scripts) {
   process.stdout.write(JSON.stringify({
     errors,
     josaDefaultOff,
+    noRenderOnEmptyOpen,
+    noRenderDuringComposition,
     replaceHiddenInitially,
     partialMatchCount1,
     currentHighlight1,
     partialMatchCount2,
     currentHighlight2,
     substringAnnyeongOk,
+    nextAfterFreshQueryOk,
     noFocusStealOrSelection,
     replaceExpanded,
     closeClean,
