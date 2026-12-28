@@ -24,6 +24,7 @@
     redoStack: [],
     searchMatches: [],
     searchIdx: -1,
+    openSceneGen: 0,
     activeChapterEditor: null, // used when cursor is inside continuous chapter view
     continuousEditors: [],
     continuousChapterTitle: "",
@@ -336,6 +337,7 @@
         focus: false,
         restoreSelection: false,
         keepScroll: true,
+        closeOverlays: false,
       });
     }
     syncManuscriptLockDom();
@@ -721,7 +723,7 @@
   }
 
   // ---------------- Line Rendering (Scene Break & Search Hits) ----------------
-  function appendTextWithSearchHits(parent, text, lineStart, searchRanges) {
+  function appendTextWithSearchHits(parent, text, lineStart, searchRanges, activeSearchIdx = -1) {
     if (!text) return;
     if (!searchRanges || !searchRanges.length) {
       parent.append(document.createTextNode(text));
@@ -740,7 +742,9 @@
       if (s > cursor) parent.append(document.createTextNode(text.slice(cursor, s)));
       if (e > s) {
         const mark = document.createElement("mark");
-        mark.className = "search-hit";
+        const isCurrent = m.idx === activeSearchIdx;
+        mark.className = isCurrent ? "search-hit is-current" : "search-hit";
+        if (mark.dataset && m.idx !== undefined) mark.dataset.searchIdx = String(m.idx);
         mark.textContent = text.slice(s, e);
         parent.append(mark);
         cursor = e;
@@ -749,11 +753,11 @@
     if (cursor < text.length) parent.append(document.createTextNode(text.slice(cursor)));
   }
 
-  function appendLineContent(lineEl, text, lineStart, searchRanges) {
+  function appendLineContent(lineEl, text, lineStart, searchRanges, activeSearchIdx = -1) {
     if (!text) {
       lineEl.append(document.createElement("br"));
     } else {
-      appendTextWithSearchHits(lineEl, text, lineStart, searchRanges);
+      appendTextWithSearchHits(lineEl, text, lineStart, searchRanges, activeSearchIdx);
     }
   }
 
@@ -764,6 +768,7 @@
     const lines = norm.split("\n");
     const levels = normalizedLineIndents(norm, indents);
     const searchRanges = options.searchRanges || [];
+    const activeSearchIdx = typeof options.activeSearchIdx === "number" ? options.activeSearchIdx : -1;
 
     const fragment = document.createDocumentFragment();
     let lineStart = 0;
@@ -775,7 +780,7 @@
       }
       lineEl.dataset.indentLevel = String(levels[index]);
       lineEl.style.setProperty("--indent-level", String(levels[index]));
-      appendLineContent(lineEl, text, lineStart, searchRanges);
+      appendLineContent(lineEl, text, lineStart, searchRanges, activeSearchIdx);
       fragment.append(lineEl);
       lineStart += text.length + 1;
     });
@@ -795,6 +800,7 @@
     editorState.lineIndents = renderLinesInto(editor, content, indents, selStart, selEnd, {
       ...options,
       searchRanges: editorState.searchMatches,
+      activeSearchIdx: editorState.searchIdx,
     });
   }
 
@@ -1336,6 +1342,35 @@
   }
 
   // ---------------- Search & Replace (Single Scene + Book-Wide) ----------------
+  function setSearchReplaceExpanded(open) {
+    const show = Boolean(open);
+    $("searchReplaceRow")?.classList?.toggle("hidden", !show);
+    const toggleBtn = $("searchToggleReplaceBtn");
+    if (toggleBtn) {
+      toggleBtn.classList?.toggle("active", show);
+      toggleBtn.setAttribute?.("aria-expanded", show ? "true" : "false");
+    }
+  }
+
+  function scrollActiveSearchHitIntoView() {
+    const editor = $("manuscriptEditor");
+    const cur = editor?.querySelector?.("mark.search-hit.is-current");
+    if (!cur) return;
+    const scrollBox = $("editorScroll");
+    if (scrollBox && typeof cur.getBoundingClientRect === "function" && typeof scrollBox.getBoundingClientRect === "function") {
+      const rect = cur.getBoundingClientRect();
+      const boxRect = scrollBox.getBoundingClientRect();
+      if (rect && boxRect && (rect.height > 0 || rect.width > 0) && boxRect.height > 0) {
+        const targetTop = boxRect.top + Math.round(boxRect.height * 0.38);
+        scrollBox.scrollTop += rect.top - targetTop;
+        return;
+      }
+    }
+    if (typeof cur.scrollIntoView === "function") {
+      cur.scrollIntoView({ block: "center" });
+    }
+  }
+
   function runSingleSearch(jumpIdx = null) {
     const query = $("searchQueryInput")?.value || "";
     const enableJosa = Boolean($("searchJosaChk")?.checked);
@@ -1346,16 +1381,16 @@
       const re = BW.josa.buildKoreanSearchRegex(query, enableJosa, caseSensitive);
       let m;
       while (re && (m = re.exec(content)) !== null) {
-        matches.push({ start: m.index, end: m.index + m[0].length, matched: m[0], josa: m[1] || "" });
+        matches.push({ idx: matches.length, start: m.index, end: m.index + m[0].length, matched: m[0], josa: m[1] || "" });
         if (m[0].length === 0) re.lastIndex += 1;
       }
     }
     editorState.searchMatches = matches;
+    const countEl = $("searchCountText");
     if (!matches.length) {
       editorState.searchIdx = -1;
-      $("searchCountText").textContent = "0 / 0";
-      const sel = selectionOffsets();
-      renderSingleEditor(content, editorState.lineIndents, sel.start, sel.end, { restoreSelection: false });
+      if (countEl) countEl.textContent = "0 / 0";
+      renderSingleEditor(content, editorState.lineIndents, 0, 0, { restoreSelection: false, keepScroll: true });
       return;
     }
     if (jumpIdx !== null) {
@@ -1363,9 +1398,9 @@
     } else if (editorState.searchIdx < 0 || editorState.searchIdx >= matches.length) {
       editorState.searchIdx = 0;
     }
-    $("searchCountText").textContent = `${editorState.searchIdx + 1} / ${matches.length}`;
-    const hit = matches[editorState.searchIdx];
-    renderSingleEditor(content, editorState.lineIndents, hit.start, hit.end, { revealCaret: true });
+    if (countEl) countEl.textContent = `${editorState.searchIdx + 1} / ${matches.length}`;
+    renderSingleEditor(content, editorState.lineIndents, 0, 0, { restoreSelection: false, keepScroll: true });
+    requestAnimationFrame(() => scrollActiveSearchHitIntoView());
   }
 
   function openSearchBar(focusReplace = false) {
@@ -1375,18 +1410,24 @@
     }
     $("searchBar")?.classList.remove("hidden");
     $("findBtn")?.classList.add("active");
+    setSearchReplaceExpanded(Boolean(focusReplace));
     const target = focusReplace ? $("replaceQueryInput") : $("searchQueryInput");
     target?.focus();
     runSingleSearch();
   }
 
   function closeSearchBar() {
-    $("searchBar")?.classList.add("hidden");
+    const bar = $("searchBar");
+    const wasOpen = Boolean(bar && !bar.classList.contains("hidden"));
+    const hadMatches = editorState.searchMatches.length > 0;
+    bar?.classList.add("hidden");
+    setSearchReplaceExpanded(false);
     $("findBtn")?.classList.remove("active");
     editorState.searchMatches = [];
     editorState.searchIdx = -1;
-    const sel = selectionOffsets();
-    renderSingleEditor(editorPlainText(), editorState.lineIndents, sel.start, sel.end);
+    if (wasOpen || hadMatches) {
+      renderSingleEditor(editorPlainText(), editorState.lineIndents, 0, 0, { restoreSelection: false, keepScroll: true });
+    }
   }
 
   function replaceCurrentSingle() {
@@ -1399,7 +1440,11 @@
     const adjJosa = enableJosa && hit.josa ? BW.josa.adjustKoreanJosa(replacement, hit.josa) : hit.josa;
     const finalText = replacement + (adjJosa || "");
     const next = content.slice(0, hit.start) + finalText + content.slice(hit.end);
-    commitEditorEdit(next, hit.start + finalText.length, hit.start + finalText.length, editorState.lineIndents, true);
+    commitEditorEdit(next, hit.start + finalText.length, hit.start + finalText.length, editorState.lineIndents, true, {
+      keepFocus: false,
+      restoreSelection: false,
+      keepScroll: true,
+    });
     runSingleSearch(editorState.searchIdx);
   }
 
@@ -1465,25 +1510,97 @@
   async function openScene(sceneId, options = {}) {
     if (!sceneId) return;
     ensureDefaultLock();
+    const reqGen = ++editorState.openSceneGen;
     const willBeUnlocked = !editorState.manuscriptLocked || Boolean(options.keepUnlocked);
     const shouldRestoreSelection = options.restoreSelection !== false && willBeUnlocked;
     const shouldKeepScroll = Boolean(options.keepScroll);
     const shouldFocus = options.focus !== false && willBeUnlocked;
-    if (BW.state.activeChapterContinuousId || (editorState.sceneId && editorState.sceneId !== sceneId && !isWebMode())) {
-      await flushCurrent();
-    } else if (editorState.sceneId && editorState.sceneId !== sceneId && isWebMode()) {
-      if (editorState.queue.length) {
+    const prevSceneId = editorState.sceneId;
+    const switchingScene = Boolean(prevSceneId && prevSceneId !== sceneId);
+    const needsFlush = Boolean(
+      BW.state.activeChapterContinuousId ||
+      (switchingScene && (
+        editorState.queue.length ||
+        editorState.processing ||
+        editorState.indentDirty ||
+        editorState.indentSaveTimer ||
+        editorState.diskRevision !== editorState.serverRevision
+      ))
+    );
+
+    // Immediate 0ms visual feedback before any async flush / RPC
+    if (options.closeOverlays !== false) {
+      BW.app?.closeMobileOverlays?.();
+    }
+    BW.tree?.setActiveScene?.(sceneId);
+
+    let cachedSnap = null;
+    let renderedCache = null;
+    if (isWebMode() && switchingScene && !needsFlush) {
+      cachedSnap = BW.offline?.getCachedSnapshotSync?.(`scene:${sceneId}`) || null;
+      if (cachedSnap && cachedSnap.document) {
+        const cDoc = cachedSnap.document;
+        const cMeta = cachedSnap.meta || { location: "tree", part_title: "", chapter_title: "", scene: { id: sceneId, title: sceneId } };
+        const cContent = String(cDoc.content ?? "");
+        exitChapterContinuousUI();
+        editorState.sceneId = sceneId;
+        editorState.serverRevision = Number(cDoc.revision || 0);
+        editorState.diskRevision = Number(cDoc.disk_revision || 0);
+        editorState.lastQueuedContent = cContent;
+        editorState.lineIndents = normalizedLineIndents(cContent, cachedSnap.indents || []);
+        editorState.queue = [];
+        editorState.pendingConflict = null;
+        editorState.indentDirty = false;
+        clearTimeout(editorState.indentSaveTimer);
+        editorState.indentSaveTimer = null;
+        editorState.undoStack = [];
+        editorState.redoStack = [];
+        editorState.activeMacro = null;
+        editorState.searchMatches = [];
+        editorState.searchIdx = -1;
+        BW.state.activeSceneId = sceneId;
+        BW.state.activeChapterContinuousId = null;
+        $("crumbPath").textContent = cMeta.location === "hold" ? "보류함 ›" : `${cMeta.part_title} › ${cMeta.chapter_title} ›`;
+        const cTitleEl = $("crumbTitle");
+        cTitleEl.textContent = cMeta.scene?.title || sceneId;
+        cTitleEl.title = "클릭하여 씬 이름 변경";
+        renderSingleEditor(cContent, editorState.lineIndents, 0, 0, {
+          restoreSelection: shouldRestoreSelection,
+          keepScroll: shouldKeepScroll,
+        });
+        if (options.keepUnlocked) {
+          editorState.manuscriptLocked = false;
+        }
+        syncManuscriptLockDom();
+        renderEditLockUi();
+        hideSelectionMetrics();
+        updateOfflineUiState(0);
+        updateFooterAndInspector(cContent);
+        renderedCache = {
+          content: cContent,
+          revision: Number(cDoc.revision || 0),
+          indentsJson: JSON.stringify(editorState.lineIndents),
+        };
+      }
+    }
+
+    if (needsFlush) {
+      if (isWebMode() && editorState.queue.length) {
         await persistCurrentOutbox();
       }
       await flushCurrent();
+      if (reqGen !== editorState.openSceneGen) return;
     }
     exitChapterContinuousUI();
 
     const res = await BW.api.callApi("open_scene", sceneId);
+    if (reqGen !== editorState.openSceneGen) return;
     if (!res.ok) {
       if (res.network_error && isWebMode()) {
-        const snap = await BW.offline?.getSnapshot?.(`scene:${sceneId}`);
+        const snap = renderedCache ? cachedSnap : await BW.offline?.getSnapshot?.(`scene:${sceneId}`);
+        if (reqGen !== editorState.openSceneGen) return;
         const outbox = await BW.offline?.getOutbox?.(sceneId);
+        if (reqGen !== editorState.openSceneGen) return;
         if (snap && snap.document) {
           const doc = snap.document;
           const meta = snap.meta || { location: "tree", part_title: "", chapter_title: "", scene: { id: sceneId, title: sceneId } };
@@ -1498,14 +1615,18 @@
           editorState.queue = outbox && Array.isArray(outbox.ops) ? outbox.ops.slice() : [];
           editorState.undoStack = [];
           editorState.redoStack = [];
+          editorState.searchMatches = [];
+          editorState.searchIdx = -1;
           BW.state.activeSceneId = sceneId;
           BW.state.activeChapterContinuousId = null;
           $("crumbPath").textContent = meta.location === "hold" ? "보류함 ›" : `${meta.part_title} › ${meta.chapter_title} ›`;
           $("crumbTitle").textContent = meta.scene?.title || sceneId;
-          renderSingleEditor(content, editorState.lineIndents, 0, 0, {
-            restoreSelection: shouldRestoreSelection,
-            keepScroll: shouldKeepScroll,
-          });
+          if (!renderedCache || useDraft) {
+            renderSingleEditor(content, editorState.lineIndents, 0, 0, {
+              restoreSelection: shouldRestoreSelection,
+              keepScroll: shouldKeepScroll || Boolean(renderedCache),
+            });
+          }
           if (options.keepUnlocked) {
             editorState.manuscriptLocked = false;
           }
@@ -1521,13 +1642,26 @@
       return showToast(res.error || "씬을 열 수 없습니다.", "error");
     }
 
+    // Do not clobber edits already typed onto the instantly rendered cached scene
+    if (renderedCache && editorState.sceneId === sceneId && editorState.queue.length > 0) {
+      return;
+    }
+
     const doc = res.document;
     const meta = res.meta;
+    const nextIndents = normalizedLineIndents(doc.content, res.indents || []);
+    const sameAsCache = Boolean(
+      renderedCache &&
+      String(doc.content ?? "") === renderedCache.content &&
+      Number(doc.revision || 0) === renderedCache.revision &&
+      JSON.stringify(nextIndents) === renderedCache.indentsJson
+    );
+
     editorState.sceneId = sceneId;
     editorState.serverRevision = doc.revision;
     editorState.diskRevision = doc.disk_revision;
     editorState.lastQueuedContent = doc.content;
-    editorState.lineIndents = normalizedLineIndents(doc.content, res.indents || []);
+    editorState.lineIndents = nextIndents;
     editorState.queue = [];
     editorState.pendingConflict = null;
     editorState.indentDirty = false;
@@ -1541,32 +1675,28 @@
     BW.state.activeSceneId = sceneId;
     BW.state.activeChapterContinuousId = null;
 
-    if (isWebMode()) {
-      await BW.offline?.saveSnapshot?.(`scene:${sceneId}`, {
-        document: doc,
-        indents: res.indents || [],
-        meta,
+    if (!sameAsCache) {
+      const crumbPath = meta.location === "hold"
+        ? "보류함 ›"
+        : `${meta.part_title} › ${meta.chapter_title} ›`;
+      $("crumbPath").textContent = crumbPath;
+      const titleEl = $("crumbTitle");
+      titleEl.textContent = meta.scene.title;
+      titleEl.title = "클릭하여 씬 이름 변경";
+
+      renderSingleEditor(doc.content, editorState.lineIndents, 0, 0, {
+        restoreSelection: shouldRestoreSelection,
+        keepScroll: shouldKeepScroll || Boolean(renderedCache),
       });
+      if (options.keepUnlocked) {
+        editorState.manuscriptLocked = false;
+      }
+      syncManuscriptLockDom();
+      renderEditLockUi();
+      hideSelectionMetrics();
+      updateFooterAndInspector(doc.content);
     }
 
-    const crumbPath = meta.location === "hold"
-      ? "보류함 ›"
-      : `${meta.part_title} › ${meta.chapter_title} ›`;
-    $("crumbPath").textContent = crumbPath;
-    const titleEl = $("crumbTitle");
-    titleEl.textContent = meta.scene.title;
-    titleEl.title = "클릭하여 씬 이름 변경";
-
-    renderSingleEditor(doc.content, editorState.lineIndents, 0, 0, {
-      restoreSelection: shouldRestoreSelection,
-      keepScroll: shouldKeepScroll,
-    });
-    if (options.keepUnlocked) {
-      editorState.manuscriptLocked = false;
-    }
-    syncManuscriptLockDom();
-    renderEditLockUi();
-    hideSelectionMetrics();
     setSaveStatus(
       "saved",
       doc.recovered_from_journal
@@ -1574,15 +1704,22 @@
         : (isWebMode() ? `서버 저장됨 r${doc.disk_revision}` : `SQLite 저널 · MD 저장됨 r${doc.disk_revision}`)
     );
     updateOfflineUiState(0);
-    updateFooterAndInspector(doc.content);
-    BW.tree.renderTree(BW.state.book);
-    BW.app?.closeMobileOverlays?.();
+    BW.tree?.setActiveScene?.(sceneId);
     if (shouldFocus) {
       $("manuscriptEditor")?.focus();
     }
 
     if (isWebMode()) {
+      Promise.resolve(
+        BW.offline?.saveSnapshot?.(`scene:${sceneId}`, {
+          document: doc,
+          indents: res.indents || [],
+          meta,
+        })
+      ).catch(() => {});
+
       const outbox = await BW.offline?.getOutbox?.(sceneId);
+      if (reqGen !== editorState.openSceneGen) return;
       if (outbox && Array.isArray(outbox.ops) && outbox.ops.length) {
         if (Number(outbox.base_revision) === Number(doc.revision)) {
           editorState.lastQueuedContent = String(outbox.draft_content ?? doc.content);
@@ -1590,7 +1727,7 @@
           editorState.queue = outbox.ops.slice();
           renderSingleEditor(editorState.lastQueuedContent, editorState.lineIndents, 0, 0, {
             restoreSelection: shouldRestoreSelection,
-            keepScroll: shouldKeepScroll,
+            keepScroll: shouldKeepScroll || Boolean(renderedCache),
           });
           updateFooterAndInspector(editorState.lastQueuedContent);
           updateOfflineUiState(editorState.queue.length);
@@ -2050,10 +2187,15 @@
       const bar = $("searchBar");
       if (bar && !bar.classList.contains("hidden") && !BW.state.activeChapterContinuousId) {
         closeSearchBar();
-        $("manuscriptEditor")?.focus();
       } else {
         openSearchBar(false);
       }
+    });
+    $("searchToggleReplaceBtn")?.addEventListener("click", () => {
+      const row = $("searchReplaceRow");
+      const willOpen = Boolean(row && row.classList.contains("hidden"));
+      setSearchReplaceExpanded(willOpen);
+      if (willOpen) $("replaceQueryInput")?.focus();
     });
     document.addEventListener("selectionchange", updateSelectionMetrics);
     $("searchCloseBtn")?.addEventListener("click", closeSearchBar);
@@ -2065,7 +2207,6 @@
       } else if (e.key === "Escape") {
         e.preventDefault();
         closeSearchBar();
-        $("manuscriptEditor")?.focus();
       }
     });
     $("replaceQueryInput")?.addEventListener("keydown", (e) => {
@@ -2075,7 +2216,6 @@
       } else if (e.key === "Escape") {
         e.preventDefault();
         closeSearchBar();
-        $("manuscriptEditor")?.focus();
       }
     });
     $("searchJosaChk")?.addEventListener("change", () => runSingleSearch(0));
@@ -2121,6 +2261,8 @@
       await openScene(card.dataset.jumpSceneId);
       if (q) {
         if ($("searchQueryInput")) $("searchQueryInput").value = q;
+        if ($("searchJosaChk") && $("bookOptJosaChk")) $("searchJosaChk").checked = Boolean($("bookOptJosaChk").checked);
+        if ($("searchCaseChk") && $("bookOptCaseChk")) $("searchCaseChk").checked = Boolean($("bookOptCaseChk").checked);
         openSearchBar(false);
       }
     });

@@ -650,6 +650,365 @@ vm.runInContext(bridgeCode, vm.createContext(sandbox), { filename: "bridge.js" }
             self.assertGreater(int(zm.group(1)), dim_z, f"{label} z-index must exceed .mobile-dim ({dim_z})")
             self.assertRegex(body, r"pointer-events\s*:\s*auto\s*;", f"{label} must enable pointer-events: auto")
 
+    def test_js_search_focus_substring_and_instant_scene_switch(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        # Default #searchJosaChk must NOT be checked so partial substring search works out of the box
+        josa_tag = re.search(r'<input[^>]*id="searchJosaChk"[^>]*>', html)
+        self.assertIsNotNone(josa_tag, "Expected #searchJosaChk in index.html")
+        self.assertNotIn("checked", josa_tag.group(0), "#searchJosaChk must default to unchecked")
+        self.assertIn('id="searchToggleReplaceBtn"', html)
+        self.assertIn('id="searchReplaceRow"', html)
+
+        html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
+        has_hidden = {}
+        for m in re.finditer(r'<[^>]*\bid=["\']([^"\']+)["\'][^>]*>', html):
+            cls_match = re.search(r'class=["\']([^"\']*)["\']', m.group(0))
+            has_hidden[m.group(1)] = bool(cls_match and "hidden" in cls_match.group(1).split())
+        scripts = re.findall(r'<script[^>]+src=["\']([^"\']+\.js)["\']', html)
+
+        node_script = r"""
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+class MockClassList {
+  constructor() { this.set = new Set(); }
+  add(...c) { c.forEach((x) => x && this.set.add(x)); }
+  remove(...c) { c.forEach((x) => this.set.delete(x)); }
+  contains(c) { return this.set.has(c); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this.set.has(c)) { this.set.delete(c); return false; }
+      this.set.add(c); return true;
+    }
+    if (force) this.set.add(c); else this.set.delete(c);
+    return Boolean(force);
+  }
+}
+
+class MockNode {
+  constructor(tag, id = "") {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id;
+    this.nodeType = tag === "#text" ? 3 : (tag === "#frag" ? 11 : 1);
+    this.className = "";
+    this.classList = new MockClassList();
+    this.dataset = {};
+    this.attrs = {};
+    this.style = { props: {}, setProperty(k, v) { this.props[k] = v; }, removeProperty(k) { delete this.props[k]; } };
+    this.listeners = {};
+    this.childNodes = [];
+    this.nodeValue = "";
+    this._text = "";
+    this.innerHTML = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+    this.scrollTop = 0;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k] || null; }
+  get textContent() {
+    if (this.nodeType === 3) return this.nodeValue;
+    if (this.childNodes.length) return this.childNodes.map((c) => c.textContent).join("");
+    return this._text;
+  }
+  set textContent(v) {
+    const s = String(v ?? "");
+    if (this.nodeType === 3) {
+      this.nodeValue = s;
+    } else {
+      this._text = s;
+      if (s) {
+        const tn = new MockNode("#text");
+        tn.nodeValue = s;
+        this.childNodes = [tn];
+      } else {
+        this.childNodes = [];
+      }
+    }
+  }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  removeEventListener() {}
+  async dispatchEvent(e) {
+    const fns = this.listeners[e.type] || [];
+    for (const fn of fns) await fn({ preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this, ...e });
+  }
+  appendChild(n) {
+    if (!n) return n;
+    if (n.nodeType === 11) { for (const ch of n.childNodes) this.appendChild(ch); return n; }
+    this.childNodes.push(n);
+    return n;
+  }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.childNodes = []; this.append(...ns); }
+  remove() {}
+  focus() {}
+  select() {}
+  scrollIntoView() {}
+  contains(n) { return n === this || this.childNodes.some((c) => c.contains && c.contains(n)); }
+  querySelector(sel) {
+    const all = this.querySelectorAll(sel);
+    return all.length ? all[0] : null;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.childNodes || []) {
+        if (sel === "mark.search-hit.is-current" && ch.tagName === "MARK" && ch.className === "search-hit is-current") {
+          out.push(ch);
+        } else if (sel === "mark.search-hit" && ch.tagName === "MARK" && String(ch.className || "").includes("search-hit")) {
+          out.push(ch);
+        }
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  getBoundingClientRect() { return { top: 0, bottom: 100, left: 0, right: 100, width: 100, height: 100 }; }
+}
+
+const byId = {};
+for (const id of config.htmlIds) {
+  const el = new MockNode("div", id);
+  if (config.hasHidden[id]) el.classList.add("hidden");
+  byId[id] = el;
+}
+const docListeners = {};
+const mockDoc = {
+  readyState: "loading",
+  visibilityState: "visible",
+  hidden: false,
+  documentElement: Object.assign(new MockNode("html"), { setAttribute() {}, getAttribute() { return "light"; } }),
+  body: new MockNode("body"),
+  getElementById: (id) => byId[id] || null,
+  createElement: (tag) => new MockNode(tag),
+  createTextNode: (t) => { const n = new MockNode("#text"); n.textContent = t; return n; },
+  createDocumentFragment: () => new MockNode("#frag"),
+  createTreeWalker: () => ({ nextNode: () => null }),
+  createRange: () => ({ setStart() {}, setEnd() {}, cloneRange() { return this; }, getBoundingClientRect() { return { top: 0, bottom: 20, height: 20, width: 1 }; } }),
+  addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
+  querySelector: () => null,
+  querySelectorAll: () => [],
+};
+
+let editorFocusCount = 0;
+let addRangeCount = 0;
+byId.manuscriptEditor.focus = () => { editorFocusCount += 1; };
+
+const scenes = {
+  sc_1: { content: "안녕하세요 하늘에서 빛이 내립니다.\n하늘빛이 고운 날 안녕을 말했다.", rev: 1, title: "1화" },
+  sc_2: { content: "두 번째 씬 캐시 본문입니다.", rev: 2, title: "2화" },
+  sc_3: { content: "세 번째 씬 최신 본문입니다.", rev: 3, title: "3화" },
+};
+let cachePutCalls = 0;
+const pendingOpenResolvers = {};
+let deferOpenScene = false;
+
+const api = {
+  async get_bootstrap() {
+    return {
+      ok: true, app_version: "1.0.23", app_mode: "android", remote_mode: true,
+      server_url: "http://192.168.45.130:8090", server_version: "1.0.23",
+      has_book: true, book_dir: "/srv/books/demo", last_scene_id: "sc_1",
+      gdrive_status: { oauth_configured: false, signed_in: false, available: false },
+      edit_lock: { ok: true, enabled: true, has_holder: false, locked_by_other: false },
+      book: {
+        title: "테스트", author: "작가", subtitle: "", front_matter: {}, back_matter: {},
+        parts: [{ id: "pt_1", title: "1부", collapsed: false, with_spaces: 10, chapters: [{ id: "ch_1", title: "1장", collapsed: false, with_spaces: 10, scenes: [
+          { id: "sc_1", title: "1화", metrics: { with_spaces: 10, without_spaces: 8, lines: 2, paragraphs: 2 } },
+          { id: "sc_2", title: "2화", metrics: { with_spaces: 10, without_spaces: 8, lines: 1, paragraphs: 1 } },
+          { id: "sc_3", title: "3화", metrics: { with_spaces: 10, without_spaces: 8, lines: 1, paragraphs: 1 } },
+        ] }] }],
+        hold_scenes: [], totals: { with_spaces: 30, without_spaces: 24 },
+      },
+      app_state: { theme: "light", palette: "pink", recent_books: [], tsa_enabled: true, github_repo: "", auto_check_updates: false, client_mode: "server", server_url: "http://192.168.45.130:8090" },
+      editor_prefs: { source: "global", global: {}, book_override: {}, effective: { font_family: "serif", font_size: 18, line_height: 1.9, indent_mode: "fullwidth", indent_on_enter: true, export_first_line_indent: true } },
+      text_transforms: { source: "global", global: [], book_override: [], effective: [] },
+      notes_cuts: { free_memos: [], drawer: [] },
+    };
+  },
+  open_scene(sid) {
+    const payload = () => ({
+      ok: true,
+      document: { scene_id: sid, content: scenes[sid].content, revision: scenes[sid].rev, disk_revision: scenes[sid].rev, dirty: false },
+      meta: { location: "tree", part_title: "1부", chapter_title: "1장", scene: { id: sid, title: scenes[sid].title } },
+      indents: [0],
+    });
+    if (!deferOpenScene) return Promise.resolve(payload());
+    return new Promise((resolve) => {
+      pendingOpenResolvers[sid] = () => resolve(payload());
+    });
+  },
+  async get_backup_status() { return { ok: true, status: { oauth_configured: false, signed_in: false, history: [] }, settings: {} }; },
+  async get_installer_downloads() { return { ok: true, configured: false }; },
+  async check_remote_sync() { return { ok: true, has_newer: false }; },
+  async get_edit_lock_status() { return { ok: true, enabled: true, has_holder: false, locked_by_other: false }; },
+  async export_offline_cache_bundle() { return { ok: true, total_scenes: 3, updated_count: 0, scenes: [] }; },
+  async remote_cache_put() { cachePutCalls += 1; return { ok: true }; },
+  async remote_cache_get() { return { ok: true, value: null }; },
+  async remote_cache_delete() { return { ok: true }; },
+  async remote_cache_list() { return { ok: true, items: [] }; },
+};
+
+const errors = [];
+const sandbox = {
+  console: { log() {}, warn() {}, error: (...a) => errors.push(a.join(" ")) },
+  document: mockDoc,
+  location: { protocol: "file:", hostname: "", origin: "null", replace() {} },
+  navigator: { onLine: true, userAgent: "Android" },
+  pywebview: { api },
+  Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+  NodeFilter: { SHOW_TEXT: 4 },
+  setTimeout, clearTimeout, setInterval, clearInterval,
+  requestAnimationFrame: (fn) => { fn(); return 0; },
+  matchMedia: () => ({ matches: true, addEventListener() {} }),
+  getSelection: () => ({ rangeCount: 0, isCollapsed: true, anchorNode: null, focusNode: null, removeAllRanges() {}, addRange() { addRangeCount += 1; } }),
+  Event: class { constructor(t) { this.type = t; } },
+};
+sandbox.window = sandbox;
+sandbox.window.addEventListener = () => {};
+sandbox.window.removeEventListener = () => {};
+const ctx = vm.createContext(sandbox);
+for (const rel of config.scripts) {
+  vm.runInContext(fs.readFileSync(path.join(config.webDir, rel), "utf8"), ctx, { filename: rel });
+}
+
+(async () => {
+  for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 40));
+
+  // --- Search verification ---
+  const josaDefaultOff = byId.searchJosaChk.checked === false;
+  await byId.findBtn.dispatchEvent({ type: "click" });
+  const replaceHiddenInitially = byId.searchReplaceRow.classList.contains("hidden");
+  byId.editorScroll.scrollTop = 250;
+  editorFocusCount = 0;
+  addRangeCount = 0;
+
+  byId.searchQueryInput.value = "하";
+  await byId.searchQueryInput.dispatchEvent({ type: "input" });
+  // Matches inside "안녕하세요", "하늘에서", "하늘빛이" => 3 partial hits
+  const partialMatchCount1 = byId.searchCountText.textContent === "1 / 3";
+  const allMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit");
+  const curMarks1 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
+  const currentHighlight1 = allMarks1.length === 3 && curMarks1.length === 1 && curMarks1[0].dataset.searchIdx === "0";
+
+  await byId.searchNextBtn.dispatchEvent({ type: "click" });
+  const partialMatchCount2 = byId.searchCountText.textContent === "2 / 3";
+  const curMarks2 = byId.manuscriptEditor.querySelectorAll("mark.search-hit.is-current");
+  const currentHighlight2 = curMarks2.length === 1 && curMarks2[0].dataset.searchIdx === "1";
+
+  byId.searchQueryInput.value = "안녕";
+  await byId.searchQueryInput.dispatchEvent({ type: "input" });
+  const substringAnnyeongOk = byId.searchCountText.textContent === "1 / 2";
+  const noFocusStealOrSelection = editorFocusCount === 0 && addRangeCount === 0;
+
+  // Replace toggle expands & collapses #searchReplaceRow
+  await byId.searchToggleReplaceBtn.dispatchEvent({ type: "click" });
+  const replaceExpanded = !byId.searchReplaceRow.classList.contains("hidden") && byId.searchToggleReplaceBtn.getAttribute("aria-expanded") === "true";
+
+  // Close search preserves scrollTop, clears marks, collapses replace row, never focuses editor
+  const scrollBeforeClose = byId.editorScroll.scrollTop;
+  editorFocusCount = 0;
+  addRangeCount = 0;
+  await byId.searchCloseBtn.dispatchEvent({ type: "click" });
+  const closeClean =
+    byId.searchBar.classList.contains("hidden") &&
+    byId.searchReplaceRow.classList.contains("hidden") &&
+    byId.manuscriptEditor.querySelectorAll("mark.search-hit").length === 0 &&
+    byId.editorScroll.scrollTop === scrollBeforeClose &&
+    editorFocusCount === 0 &&
+    addRangeCount === 0;
+
+  // --- Instant scene switch & cache skip & stale-response guard ---
+  const putsBeforeDup = cachePutCalls;
+  await sandbox.BW.offline.saveSnapshot("scene:sc_1", {
+    document: { scene_id: "sc_1", content: scenes.sc_1.content, revision: 1, disk_revision: 1, dirty: false },
+    indents: [0],
+    meta: { location: "tree", part_title: "1부", chapter_title: "1장", scene: { id: "sc_1", title: "1화" } },
+  });
+  const skippedDupCachePut = cachePutCalls === putsBeforeDup;
+
+  await sandbox.BW.offline.saveSnapshot("scene:sc_2", {
+    document: { scene_id: "sc_2", content: scenes.sc_2.content, revision: 2, disk_revision: 2, dirty: false },
+    indents: [0],
+    meta: { location: "tree", part_title: "1부", chapter_title: "1장", scene: { id: "sc_2", title: "2화" } },
+  });
+  await sandbox.BW.offline.saveSnapshot("scene:sc_3", {
+    document: { scene_id: "sc_3", content: scenes.sc_3.content, revision: 3, disk_revision: 3, dirty: false },
+    indents: [0],
+    meta: { location: "tree", part_title: "1부", chapter_title: "1장", scene: { id: "sc_3", title: "3화" } },
+  });
+
+  // Open sidebar overlay and trigger sc_2 while open_scene RPC is deferred
+  deferOpenScene = true;
+  byId.workspace.classList.add("overlay-left");
+  const p2 = sandbox.BW.editor.openScene("sc_2");
+  const overlayClosedImmediately = !byId.workspace.classList.contains("overlay-left");
+  const cachedRenderedAt0ms = byId.manuscriptEditor.textContent === scenes.sc_2.content;
+
+  // Rapidly tap sc_3 BEFORE sc_2 RPC resolves; resolve sc_3 then stale sc_2
+  const p3 = sandbox.BW.editor.openScene("sc_3");
+  pendingOpenResolvers.sc_3();
+  await p3;
+  pendingOpenResolvers.sc_2();
+  await p2;
+  const staleIgnored = sandbox.BW.editor.getCurrentSceneId() === "sc_3" && byId.manuscriptEditor.textContent === scenes.sc_3.content;
+
+  sandbox.BW.app.stopServerConnectRetry();
+  sandbox.BW.app.stopServerAvailabilityWatch();
+  sandbox.BW.editor.stopOfflineWatch();
+  sandbox.BW.editor.stopEditLockTimers();
+
+  process.stdout.write(JSON.stringify({
+    errors,
+    josaDefaultOff,
+    replaceHiddenInitially,
+    partialMatchCount1,
+    currentHighlight1,
+    partialMatchCount2,
+    currentHighlight2,
+    substringAnnyeongOk,
+    noFocusStealOrSelection,
+    replaceExpanded,
+    closeClean,
+    skippedDupCachePut,
+    overlayClosedImmediately,
+    cachedRenderedAt0ms,
+    staleIgnored,
+  }));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err));
+  process.exit(1);
+});
+"""
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "cfg.json"
+            js_runner = Path(tmp) / "search_and_switch.js"
+            cfg_path.write_text(
+                json.dumps({"webDir": str(WEB_DIR), "htmlIds": html_ids, "hasHidden": has_hidden, "scripts": scripts}),
+                encoding="utf-8",
+            )
+            js_runner.write_text(node_script, encoding="utf-8")
+            proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"Search/switch JS test failed:\n{proc.stderr}\n{proc.stdout}")
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["errors"], [], f"Console errors: {data['errors']}")
+            for k, v in data.items():
+                if k == "errors":
+                    continue
+                self.assertTrue(v, f"Assertion '{k}' failed: {data}")
+
 
 if __name__ == "__main__":
     unittest.main()

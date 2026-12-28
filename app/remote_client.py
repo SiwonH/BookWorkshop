@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import http.client
 import json
 import os
@@ -426,11 +427,35 @@ class RemoteCacheStore:
     def _store_path(self, store: str) -> Path:
         return self.cache_dir / f"{store}.json"
 
+    def _snapshot_dir(self) -> Path:
+        return self.cache_dir / "snapshots"
+
+    def _snapshot_key_path(self, key: str) -> Path:
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+        return self._snapshot_dir() / f"{digest}.json"
+
+    @staticmethod
+    def _write_compact_atomic(path: Path, payload: Any) -> bool:
+        tmp = path.with_name(f"{path.name}.tmp_{os.getpid()}_{threading.get_ident()}")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, path)
+            return True
+        except OSError:
+            return False
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _load_locked(self, store: str) -> dict[str, Any]:
         if store in self._mem:
             return self._mem[store]
-        path = self._store_path(store)
         data: dict[str, Any] = {}
+        path = self._store_path(store)
         if path.is_file():
             try:
                 loaded = json.loads(path.read_text(encoding="utf-8"))
@@ -438,6 +463,16 @@ class RemoteCacheStore:
                     data = loaded
             except (OSError, json.JSONDecodeError):
                 data = {}
+        if store == "snapshots":
+            snap_dir = self._snapshot_dir()
+            if snap_dir.is_dir():
+                for fpath in sorted(snap_dir.glob("*.json")):
+                    try:
+                        entry = json.loads(fpath.read_text(encoding="utf-8"))
+                        if isinstance(entry, dict) and "k" in entry and "v" in entry:
+                            data[str(entry["k"])] = entry["v"]
+                    except (OSError, json.JSONDecodeError):
+                        continue
         self._mem[store] = data
         return data
 
@@ -456,7 +491,11 @@ class RemoteCacheStore:
             return False
         with self._lock:
             data = self._load_locked(s)
+            if k in data and data[k] == value:
+                return True
             data[k] = value
+            if s == "snapshots":
+                return self._write_compact_atomic(self._snapshot_key_path(k), {"k": k, "v": value})
             return self._persist_locked(s, data)
 
     def get(self, store: str, key: str) -> Any:
@@ -478,6 +517,20 @@ class RemoteCacheStore:
             if k not in data:
                 return True
             data.pop(k, None)
+            if s == "snapshots":
+                try:
+                    self._snapshot_key_path(k).unlink(missing_ok=True)
+                except OSError:
+                    pass
+                legacy_path = self._store_path("snapshots")
+                if legacy_path.is_file():
+                    for rem_k, rem_v in data.items():
+                        self._write_compact_atomic(self._snapshot_key_path(rem_k), {"k": rem_k, "v": rem_v})
+                    try:
+                        legacy_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                return True
             return self._persist_locked(s, data)
 
     def list_all(self, store: str) -> list[Any]:
@@ -490,4 +543,18 @@ class RemoteCacheStore:
         s = self._validate_store(store)
         with self._lock:
             self._mem[s] = {}
+            if s == "snapshots":
+                snap_dir = self._snapshot_dir()
+                if snap_dir.is_dir():
+                    for fpath in snap_dir.glob("*"):
+                        try:
+                            if fpath.is_file():
+                                fpath.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                try:
+                    self._store_path("snapshots").unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return True
             return self._persist_locked(s, {})

@@ -109,20 +109,25 @@
 
         <!-- 찾기 및 바꾸기 바 -->
         <div class="search-bar hidden" id="searchBar">
-          <div class="search-row">
-            <input class="search-input" id="searchQueryInput" type="text" placeholder="찾을 단어 (예: 유진)">
-            <button class="mini-btn" id="searchPrevBtn" type="button" title="이전 일치" aria-label="이전 일치">▲</button>
-            <button class="mini-btn" id="searchNextBtn" type="button" title="다음 일치" aria-label="다음 일치">▼</button>
+          <div class="search-row search-row-main">
+            <input class="search-input" id="searchQueryInput" type="search" placeholder="현재 씬에서 찾기…" enterkeyhint="search">
             <span class="search-count" id="searchCountText">0 / 0</span>
-            <label class="search-opt"><input id="searchJosaChk" type="checkbox" checked> 조사 자동 보정</label>
-            <label class="search-opt"><input id="searchCaseChk" type="checkbox"> 대소문자</label>
-            <button class="mini-btn" id="searchCloseBtn" type="button" style="margin-left:auto;">✕</button>
+            <button class="mini-btn search-nav-btn" id="searchPrevBtn" type="button" title="이전 일치 (Shift+Enter)" aria-label="이전 일치">▲</button>
+            <button class="mini-btn search-nav-btn" id="searchNextBtn" type="button" title="다음 일치 (Enter)" aria-label="다음 일치">▼</button>
+            <button class="mini-btn search-toggle-btn" id="searchToggleReplaceBtn" type="button" title="바꾸기 · 검색 옵션 펼치기" aria-expanded="false">바꾸기</button>
+            <button class="mini-btn search-close-btn" id="searchCloseBtn" type="button" title="닫기 (Esc)" aria-label="검색 닫기">✕</button>
           </div>
-          <div class="search-row">
+          <div class="search-row search-row-replace hidden" id="searchReplaceRow">
             <input class="search-input" id="replaceQueryInput" type="text" placeholder="바꿀 단어 (예: 하준)">
-            <button class="mini-btn" id="replaceOneBtn" type="button">현재 바꾸기</button>
-            <button class="mini-btn accent" id="replaceSceneBtn" type="button">이 씬 모두 바꾸기</button>
-            <button class="mini-btn" id="openBookReplaceFromBarBtn" type="button">책 전체 일괄 바꾸기…</button>
+            <div class="search-replace-actions">
+              <button class="mini-btn" id="replaceOneBtn" type="button">현재 바꾸기</button>
+              <button class="mini-btn accent" id="replaceSceneBtn" type="button">모두 바꾸기</button>
+              <button class="mini-btn" id="openBookReplaceFromBarBtn" type="button">책 전체…</button>
+            </div>
+            <div class="search-opts-row">
+              <label class="search-opt"><input id="searchJosaChk" type="checkbox"> 조사 자동 보정</label>
+              <label class="search-opt"><input id="searchCaseChk" type="checkbox"> 대소문자</label>
+            </div>
           </div>
         </div>
 

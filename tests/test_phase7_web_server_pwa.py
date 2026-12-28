@@ -248,14 +248,53 @@ class TestPhase7ApiOnlyServerAndOfflineCache(unittest.TestCase):
             c1 = RemoteCacheStore(tmp_dir)
             self.assertTrue(c1.put("outbox", "sc_1", {"scene_id": "sc_1", "localContent": "저장 테스트"}))
             self.assertTrue(c1.put("snapshots", "bootstrap", {"key": "bootstrap", "value": {"ok": True}}))
+            self.assertTrue(c1.put("snapshots", "scene:sc_1", {"key": "scene:sc_1", "value": {"rev": 1}}))
 
+            # Snapshots are stored as per-key compact JSON files under remote_cache/snapshots/
+            snap_dir = tmp_dir / "remote_cache" / "snapshots"
+            self.assertTrue(snap_dir.is_dir())
+            snap_files = sorted(snap_dir.glob("*.json"))
+            self.assertEqual(len(snap_files), 2)
+            self.assertFalse((tmp_dir / "remote_cache" / "snapshots.json").exists())
+
+            # Unchanged put() skips disk rewrite
+            key_path = c1._snapshot_key_path("scene:sc_1")
+            mtime_before = key_path.stat().st_mtime_ns
+            self.assertTrue(c1.put("snapshots", "scene:sc_1", {"key": "scene:sc_1", "value": {"rev": 1}}))
+            self.assertEqual(key_path.stat().st_mtime_ns, mtime_before)
+
+            # New instance reads persisted outbox and per-key snapshots
             c2 = RemoteCacheStore(tmp_dir)
             self.assertEqual(c2.get("outbox", "sc_1")["localContent"], "저장 테스트")
+            self.assertEqual(c2.get("snapshots", "scene:sc_1")["value"]["rev"], 1)
             self.assertEqual(len(c2.list_all("outbox")), 1)
             self.assertTrue(c2.delete("outbox", "sc_1"))
             self.assertIsNone(c2.get("outbox", "sc_1"))
+            self.assertTrue(c2.delete("snapshots", "scene:sc_1"))
+            self.assertIsNone(c2.get("snapshots", "scene:sc_1"))
+            self.assertEqual(len(list(snap_dir.glob("*.json"))), 1)
+            self.assertTrue(c2.clear_store("snapshots"))
+            self.assertEqual(len(list(snap_dir.glob("*.json"))), 0)
             with self.assertRaises(ValueError):
                 c2.put("invalid_store", "k", "v")
+
+            # Legacy snapshots.json backward-compatibility & migration on delete
+            legacy_dir = tmp_dir / "legacy_cache"
+            legacy_rc = legacy_dir / "remote_cache"
+            legacy_rc.mkdir(parents=True, exist_ok=True)
+            legacy_file = legacy_rc / "snapshots.json"
+            legacy_file.write_text(
+                json.dumps({"scene:old1": {"v": 1}, "scene:old2": {"v": 2}}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            c3 = RemoteCacheStore(legacy_dir)
+            self.assertEqual(c3.get("snapshots", "scene:old1"), {"v": 1})
+            self.assertEqual(c3.get("snapshots", "scene:old2"), {"v": 2})
+            self.assertTrue(c3.delete("snapshots", "scene:old1"))
+            self.assertFalse(legacy_file.exists())
+            c4 = RemoteCacheStore(legacy_dir)
+            self.assertIsNone(c4.get("snapshots", "scene:old1"))
+            self.assertEqual(c4.get("snapshots", "scene:old2"), {"v": 2})
 
     def test_js_local_ui_remote_mode_disk_outbox_reconnect_and_conflict(self) -> None:
         node_bin = shutil.which("node")

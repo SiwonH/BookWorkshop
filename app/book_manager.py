@@ -426,6 +426,8 @@ class AppStateStore:
             resolved = str(Path(book_dir).resolve())
             state = self.load()
             mapping = dict(state.get("last_scene_by_book") or {})
+            if str(mapping.get(resolved) or "") == str(scene_id):
+                return
             mapping[resolved] = str(scene_id)
             if len(mapping) > 30:
                 oldest_key = next(iter(mapping))

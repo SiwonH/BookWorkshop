@@ -74,9 +74,32 @@
     return [...memOutbox.values()];
   }
 
+  function snapshotsEquivalent(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+    if (!a.document || !b.document) return false;
+    if (Number(a.document.revision ?? -1) !== Number(b.document.revision ?? -1)) return false;
+    if (Number(a.document.disk_revision ?? -1) !== Number(b.document.disk_revision ?? -1)) return false;
+    if (String(a.document.content ?? "") !== String(b.document.content ?? "")) return false;
+    if (String(a.meta?.scene?.title ?? "") !== String(b.meta?.scene?.title ?? "")) return false;
+    try {
+      return JSON.stringify(a.indents || []) === JSON.stringify(b.indents || []);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function getCachedSnapshotSync(key) {
+    const k = String(key || "");
+    if (!k) return null;
+    return memSnaps.has(k) ? memSnaps.get(k).value : null;
+  }
+
   async function saveSnapshot(key, value) {
     const k = String(key || "");
     if (!k) return false;
+    const prev = memSnaps.has(k) ? memSnaps.get(k).value : null;
+    if (prev && snapshotsEquivalent(prev, value)) return true;
     const item = { key: k, value, updated_at: Date.now() };
     memSnaps.set(k, item);
     if (!canUseNativeCache()) return true;
@@ -146,6 +169,7 @@
     listOutbox,
     saveSnapshot,
     getSnapshot,
+    getCachedSnapshotSync,
     requestPersistentStorage,
     downloadTextFile,
   };

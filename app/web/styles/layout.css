@@ -298,6 +298,10 @@ body.focus-mode .editor-header {
   background: var(--accent-soft);
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
 }
+.scene-item:active {
+  background: var(--accent-soft);
+  transform: scale(0.99);
+}
 .scene-item.dragging { opacity: 0.45; }
 .item-title {
   font-size: 13.5px;
@@ -371,6 +375,7 @@ body.focus-mode .editor-header {
   color: var(--muted);
 }
 .hold-open-btn:hover { color: var(--text); }
+.hold-open-btn:active { color: var(--accent); }
 
 .tree-foot {
   padding: 8px 12px;
@@ -498,13 +503,37 @@ body.focus-mode .editor-header {
 .search-bar {
   background: var(--surface);
   border-bottom: 1px solid var(--line);
-  padding: 8px 20px;
+  padding: 7px 14px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   flex-shrink: 0;
 }
 .search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.search-row-main {
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.search-row-main .search-input {
+  flex: 1;
+  min-width: 0;
+}
+.search-row-replace {
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.search-row-replace .search-input {
+  flex: 1;
+  min-width: 140px;
+}
+.search-replace-actions,
+.search-opts-row {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -518,7 +547,7 @@ body.focus-mode .editor-header {
   background: var(--paper);
   color: var(--text);
   font-size: 13px;
-  min-width: 170px;
+  min-width: 0;
 }
 .search-input:focus { outline: none; border-color: var(--accent); }
 .search-opt {
@@ -529,7 +558,25 @@ body.focus-mode .editor-header {
   color: var(--muted);
   cursor: pointer;
 }
-.search-count { font-size: 12px; color: var(--muted); min-width: 58px; text-align: center; }
+.search-count {
+  font-size: 12px;
+  color: var(--muted);
+  min-width: 44px;
+  text-align: center;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.search-nav-btn,
+.search-close-btn,
+.search-toggle-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.search-toggle-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
 
 /* Paper Sheet & Line-Based ContentEditable */
 .editor-scroll {
@@ -580,8 +627,13 @@ body.focus-mode .editor-header {
   margin: 0.9em 0;
 }
 .search-hit {
-  background: color-mix(in srgb, var(--warn) 32%, transparent);
+  background: color-mix(in srgb, var(--warn) 28%, transparent);
   border-radius: 2px;
+}
+.search-hit.is-current {
+  background: color-mix(in srgb, var(--accent) 42%, var(--warn) 38%);
+  outline: 1.5px solid var(--accent);
+  border-radius: 3px;
 }
 
 /* Chapter Continuous View */
@@ -1441,13 +1493,27 @@ body.platform-android #replayBtn {
   display: none !important;
 }
 body.platform-android .search-bar {
-  padding: 8px 10px;
+  padding: 6px 8px;
+  gap: 6px;
   background: var(--surface-2);
 }
-body.platform-android .search-input {
+body.platform-android .search-row-main .search-input {
   min-width: 0;
   flex: 1;
-  height: 36px;
+  height: 32px;
+  font-size: 13px;
+}
+body.platform-android .search-bar .mini-btn {
+  min-height: 32px;
+  height: 32px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+body.platform-android .search-row-replace .search-input {
+  min-width: 120px;
+  flex: 1 1 100%;
+  height: 32px;
+  font-size: 13px;
 }
 body.platform-android .editor-scroll {
   padding: 0;
@@ -1861,13 +1927,27 @@ body.platform-android.focus-mode .toast-stack {
     display: none !important;
   }
   .search-bar {
-    padding: 8px 10px;
+    padding: 6px 8px;
+    gap: 6px;
     background: var(--surface-2);
   }
-  .search-input {
+  .search-row-main .search-input {
     min-width: 0;
     flex: 1;
-    height: 36px;
+    height: 32px;
+    font-size: 13px;
+  }
+  .search-bar .mini-btn {
+    min-height: 32px;
+    height: 32px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .search-row-replace .search-input {
+    min-width: 120px;
+    flex: 1 1 100%;
+    height: 32px;
+    font-size: 13px;
   }
   .editor-scroll {
     padding: 0;

@@ -102,11 +102,12 @@
         if (!ch.scenes || !ch.scenes.length) {
           htmlParts.push('<div style="font-size:12px; color:var(--faint); padding:6px 8px;">씬 없음 (＋로 추가)</div>');
         } else {
+          const dragAttr = document.body?.classList?.contains("platform-android") ? "" : 'draggable="true"';
           for (const sc of ch.scenes) {
             const isActive = sc.id === activeId && !BW.state.activeChapterContinuousId;
             const m = sc.metrics || { with_spaces: 0, without_spaces: 0 };
             htmlParts.push(`
-              <div class="scene-item ${isActive ? "active" : ""}" role="button" tabindex="0" draggable="true" data-scene-id="${escapeHtml(sc.id)}" data-chapter-id="${escapeHtml(ch.id)}">
+              <div class="scene-item ${isActive ? "active" : ""}" role="button" tabindex="0" ${dragAttr} data-scene-id="${escapeHtml(sc.id)}" data-chapter-id="${escapeHtml(ch.id)}">
                 <span class="item-title">
                   <span class="item-title-text">${escapeHtml(sc.title)}</span>
                   <button class="tree-mini-btn scene-del-btn" data-action="trash-scene" data-scene-id="${escapeHtml(sc.id)}" data-scene-title="${escapeHtml(sc.title)}" type="button" title="휴지통으로 이동" aria-label="휴지통으로 이동">×</button>
@@ -490,11 +491,27 @@
     });
   }
 
+  function setActiveScene(sceneId) {
+    const sid = sceneId || null;
+    BW.state.activeSceneId = sid;
+    const container = $("treeScroll");
+    if (!container || typeof container.querySelectorAll !== "function") return false;
+    let found = false;
+    const items = container.querySelectorAll(".scene-item[data-scene-id], .hold-open-btn[data-scene-id]");
+    for (const el of items) {
+      const match = Boolean(sid && el.dataset?.sceneId === sid && !BW.state.activeChapterContinuousId);
+      el.classList?.toggle?.("active", match);
+      if (match) found = true;
+    }
+    return found;
+  }
+
   BW.tree = {
     STATUS_META,
     statusMeta,
     nextStatus,
     renderTree,
+    setActiveScene,
     bindTreeEvents,
     updateSceneMetricsInBook(sceneId, metrics, revision, dirty) {
       const book = BW.state.book;
