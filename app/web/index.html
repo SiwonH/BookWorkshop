@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" data-theme="light" data-palette="pink">
+<html lang="ko" data-theme="light" data-palette="pink" data-boot-pending="true">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
@@ -18,7 +18,6 @@
         var el = document.documentElement;
         if (h.theme === "light" || h.theme === "dark") el.setAttribute("data-theme", h.theme);
         if (h.palette) el.setAttribute("data-palette", String(h.palette));
-        if (h.client_mode === "server") el.setAttribute("data-boot-mode", "server");
       } catch (_e) {}
     })();
   </script>
@@ -937,24 +936,31 @@
   </div>
 </div>
 
-<!-- 서버 연결 중 / 복구 모달 -->
+<!-- 서버 연결 복구 화면 -->
 <div class="modal-backdrop connecting-backdrop hidden" id="serverConnectingModal" role="dialog" aria-modal="true" style="z-index:118;">
-  <div class="modal-card dialog-sm">
-    <div class="modal-head">
-      <h2>🔄 서버에 연결하는 중…</h2>
+  <div class="modal-card dialog-sm connect-recovery-card">
+    <div class="connect-recovery-head">
+      <div class="connect-status-badge">
+        <span class="connect-pulse-dot" aria-hidden="true"></span>
+        <span>연결 대기 중</span>
+      </div>
+      <h2>내 서버에 연결할 수 없습니다</h2>
+      <div class="connect-url-pill" id="serverConnectingUrlText"></div>
     </div>
-    <div class="modal-body" style="display:flex; flex-direction:column; gap:10px;">
-      <div id="serverConnectingUrlText" style="font-size:12.5px; color:var(--muted); word-break:break-all;"></div>
-      <div id="serverConnectingStatusText" style="padding:10px 12px; border-radius:9px; background:var(--surface-2); border:1px solid var(--line); font-size:13px; line-height:1.5; color:var(--text);">
-        서버에 연결하는 중…
+    <div class="connect-recovery-body">
+      <div class="connect-status-line" id="serverConnectingStatusText">서버 응답을 기다리는 중…</div>
+      <div class="connect-actions-stack">
+        <button class="btn-primary connect-btn-main" id="serverConnSwitchLocalPullBtn" type="button">☁️ 로컬 전환 · 최신 백업 받기</button>
+        <button class="btn-secondary connect-btn-sub" id="serverConnSwitchLocalBtn" type="button">💻 로컬 모드로 바로 쓰기</button>
+        <button class="btn-secondary connect-btn-sub hidden" id="serverConnOpenCacheBtn" type="button">📡 오프라인 캐시로 열기</button>
       </div>
-      <button class="btn-primary" id="serverConnSwitchLocalPullBtn" type="button">☁️ 로컬 전환 + Google Drive 최신본 받기</button>
-      <button class="btn-secondary" id="serverConnSwitchLocalBtn" type="button">💻 로컬 모드로 전환</button>
-      <button class="btn-secondary" id="serverConnOpenCacheBtn" type="button">📡 오프라인 캐시로 열기</button>
-      <div class="field-row" style="gap:8px; margin-top:6px;">
-        <input class="field-input" id="serverConnChangeUrlInput" type="url" placeholder="https://book.example.com" style="flex:1; min-width:0;">
-        <button class="btn-secondary" id="serverConnChangeUrlBtn" type="button" style="white-space:nowrap;">변경</button>
-      </div>
+      <details class="connect-url-details" id="serverConnUrlDetails">
+        <summary>서버 주소 변경</summary>
+        <div class="field-row" style="gap:8px; margin-top:8px;">
+          <input class="field-input" id="serverConnChangeUrlInput" type="url" placeholder="https://book.example.com" style="flex:1; min-width:0;">
+          <button class="btn-secondary" id="serverConnChangeUrlBtn" type="button" style="white-space:nowrap;">변경</button>
+        </div>
+      </details>
     </div>
   </div>
 </div>

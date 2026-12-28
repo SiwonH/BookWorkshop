@@ -1,9 +1,13 @@
 package com.bookworkshop.android
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,7 +26,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -57,8 +60,39 @@ class MainActivity : AppCompatActivity() {
     private var bridgeModule: PyObject? = null
     private var activeWebDir: File? = null
     private var lastImeVisible: Boolean = false
+    private var uiRevealed: Boolean = false
+    private var emblemPulse: ObjectAnimator? = null
+    private val revealFallbackRunnable = Runnable { revealWebViewIfPending() }
 
     private lateinit var backCallback: OnBackPressedCallback
+
+    private fun parseColorSafe(raw: String?, fallback: Int): Int {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return fallback
+        return try {
+            Color.parseColor(clean)
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private fun revealWebViewIfPending() {
+        if (uiRevealed) return
+        uiRevealed = true
+        mainHandler.removeCallbacks(revealFallbackRunnable)
+        emblemPulse?.cancel()
+        emblemPulse = null
+        loadingView.animate()
+            .alpha(0f)
+            .setDuration(150L)
+            .withEndAction {
+                loadingView.visibility = View.GONE
+                loadingView.alpha = 1f
+            }
+            .start()
+    }
 
     private fun hideKeyboardInternal() {
         mainHandler.post {
@@ -194,29 +228,113 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun setSystemBarColor(bgHex: String, isDark: Boolean) = setSystemBarColorInternal(bgHex, isDark)
+
+        @JavascriptInterface
+        fun saveLaunchTheme(
+            bgHex: String,
+            accentHex: String,
+            textHex: String,
+            mutedHex: String,
+            isDark: Boolean,
+        ) {
+            try {
+                getSharedPreferences("bw_launch_theme", Context.MODE_PRIVATE).edit()
+                    .putString("bg_hex", bgHex.trim())
+                    .putString("accent_hex", accentHex.trim())
+                    .putString("text_hex", textHex.trim())
+                    .putString("muted_hex", mutedHex.trim())
+                    .putBoolean("is_dark", isDark)
+                    .apply()
+            } catch (_: Exception) {
+            }
+        }
+
+        @JavascriptInterface
+        fun notifyUiReady() {
+            mainHandler.post { revealWebViewIfPending() }
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val prefs = getSharedPreferences("bw_launch_theme", Context.MODE_PRIVATE)
+        val savedBgHex = prefs.getString("bg_hex", "#F6E7EC") ?: "#F6E7EC"
+        val savedAccentHex = prefs.getString("accent_hex", "#D46887") ?: "#D46887"
+        val savedTextHex = prefs.getString("text_hex", "#342228") ?: "#342228"
+        val savedMutedHex = prefs.getString("muted_hex", "#785B66") ?: "#785B66"
+        val savedIsDark = prefs.getBoolean("is_dark", false)
+
+        val bgColor = parseColorSafe(savedBgHex, Color.parseColor("#F6E7EC"))
+        val accentColor = parseColorSafe(savedAccentHex, Color.parseColor("#D46887"))
+        val textColor = parseColorSafe(savedTextHex, Color.parseColor("#342228"))
+        val mutedColor = parseColorSafe(savedMutedHex, Color.parseColor("#785B66"))
+        val softAccent = Color.argb(
+            38,
+            Color.red(accentColor),
+            Color.green(accentColor),
+            Color.blue(accentColor),
+        )
+        val borderAccent = Color.argb(
+            110,
+            Color.red(accentColor),
+            Color.green(accentColor),
+            Color.blue(accentColor),
+        )
+
         rootContainer = FrameLayout(this)
-        rootContainer.setBackgroundColor(Color.parseColor("#FAF6F7"))
+        rootContainer.setBackgroundColor(bgColor)
+        setSystemBarColorInternal(savedBgHex, savedIsDark)
+
+        val emblemBadge = TextView(this).apply {
+            text = "B"
+            textSize = 26f
+            typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+            setTextColor(accentColor)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(16).toFloat()
+                setColor(softAccent)
+                setStroke(maxOf(1, dp(1)), borderAccent)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+        }
+
+        val brandTitle = TextView(this).apply {
+            text = "BookWorkshop"
+            textSize = 15.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(textColor)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(14), 0, 0)
+        }
 
         loadingView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(48, 48, 48, 48)
+            setBackgroundColor(bgColor)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(24), dp(24), dp(24), dp(24))
         }
-        loadingView.addView(ProgressBar(this))
+        loadingView.addView(emblemBadge)
+        loadingView.addView(brandTitle)
         statusTextView = TextView(this).apply {
-            text = getString(R.string.loading_message)
-            textSize = 15f
-            setTextColor(Color.parseColor("#333333"))
+            text = ""
+            textSize = 12.5f
+            setTextColor(mutedColor)
             gravity = Gravity.CENTER
-            setPadding(0, 32, 0, 0)
+            setPadding(0, dp(6), 0, 0)
         }
         loadingView.addView(statusTextView)
+        emblemPulse = ObjectAnimator.ofFloat(emblemBadge, View.ALPHA, 1f, 0.58f).apply {
+            duration = 900L
+            repeatMode = ValueAnimator.REVERSE
+            repeatCount = ValueAnimator.INFINITE
+            start()
+        }
         rootContainer.addView(
             loadingView,
             FrameLayout.LayoutParams(
@@ -519,7 +637,9 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT,
             ),
         )
-        loadingView.visibility = View.GONE
+        uiRevealed = false
+        mainHandler.removeCallbacks(revealFallbackRunnable)
+        mainHandler.postDelayed(revealFallbackRunnable, 5000L)
         wv.clearCache(true)
         wv.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
     }
@@ -572,6 +692,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(revealFallbackRunnable)
+        emblemPulse?.cancel()
+        emblemPulse = null
         val mod = bridgeModule
         bridgeModule = null
         if (mod != null) {

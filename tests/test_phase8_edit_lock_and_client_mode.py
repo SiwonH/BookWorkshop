@@ -230,6 +230,9 @@ class TestPhase8EditLockAndRemoteProxy(unittest.TestCase):
                 self.assertFalse(boot["ok"])
                 self.assertTrue(boot["remote_mode"])
                 self.assertTrue(boot["network_error"])
+                self.assertFalse(boot["has_offline_cache"])
+                dead_api.remote_cache_put("snapshots", "bootstrap", {"ok": True})
+                self.assertTrue(dead_api.get_bootstrap()["has_offline_cache"])
             finally:
                 dead_api.shutdown(run_close_backup=False)
 
@@ -262,7 +265,16 @@ class TestPhase8EditLockAndRemoteProxy(unittest.TestCase):
     def test_android_main_activity_local_ui_only(self) -> None:
         src = ANDROID_MAIN_KT.read_text(encoding="utf-8")
         # Must always boot local Chaquopy Python + local WebView UI
-        for required in ("bootPythonBackend()", "setupAndShowWebView()", "BookWorkshopJsBridge", "AndroidAppUpdater"):
+        for required in (
+            "bootPythonBackend()",
+            "setupAndShowWebView()",
+            "BookWorkshopJsBridge",
+            "AndroidAppUpdater",
+            "notifyUiReady",
+            "revealWebViewIfPending",
+            "saveLaunchTheme",
+            "bw_launch_theme",
+        ):
             self.assertIn(required, src)
         # Must NOT contain remote browser/shell WebView code
         for removed in (
@@ -1182,14 +1194,15 @@ for (const rel of config.scripts) {
                     continue
                 self.assertTrue(v, f"Assertion '{k}' failed: {data}")
 
-    def test_js_immediate_connecting_modal_on_server_startup(self) -> None:
+    def test_js_atomic_startup_no_modal_when_online_and_direct_modal_when_offline(self) -> None:
         node_bin = shutil.which("node")
         if not node_bin:
             return
 
         html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
-        self.assertNotIn("startupSplash", html)
-        self.assertIn('data-boot-mode', html)
+        self.assertIn('data-boot-pending="true"', html)
+        head_html = html.split("</head>", 1)[0]
+        self.assertNotIn('data-boot-mode', head_html)
         html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
         has_hidden = {}
         for m in re.finditer(r'<[^>]*\bid=["\']([^"\']+)["\'][^>]*>', html):
@@ -1272,7 +1285,7 @@ class MockNode {
   getBoundingClientRect() { return { top: 0, bottom: 100, left: 0, right: 100, width: 100, height: 100 }; }
 }
 
-function makeHarness(hintFn, bootFn, switchFn, loginFn = async () => ({ ok: true })) {
+function makeHarness(bootFn, switchFn, loginFn = async () => ({ ok: true })) {
   const byId = {};
   for (const id of config.htmlIds) {
     const el = new MockNode("div", id);
@@ -1283,6 +1296,9 @@ function makeHarness(hintFn, bootFn, switchFn, loginFn = async () => ({ ok: true
   const htmlEl = new MockNode("html");
   htmlEl.setAttribute("data-theme", "light");
   htmlEl.setAttribute("data-palette", "pink");
+  htmlEl.setAttribute("data-boot-pending", "true");
+  let notifyReadyCount = 0;
+  let savedThemeArgs = null;
   const mockDoc = {
     readyState: "loading",
     visibilityState: "visible",
@@ -1300,7 +1316,6 @@ function makeHarness(hintFn, bootFn, switchFn, loginFn = async () => ({ ok: true
     querySelectorAll: () => [],
   };
   const api = {
-    get_startup_hint: hintFn,
     get_bootstrap: bootFn,
     switch_to_local_mode: switchFn,
     server_auth_login: loginFn,
@@ -1328,11 +1343,25 @@ function makeHarness(hintFn, bootFn, switchFn, loginFn = async () => ({ ok: true
     document: mockDoc,
     location: { protocol: "file:", hostname: "", origin: "null", replace() {} },
     navigator: { onLine: true, userAgent: "Android" },
-    pywebview: { api },
+    BookWorkshopAndroid: {
+      invoke(reqId, method, argsJson) {
+        const args = JSON.parse(argsJson || "[]");
+        const fn = api[method];
+        Promise.resolve(fn ? fn(...args) : { ok: false, error: `missing ${method}` })
+          .then((res) => sandbox.BW._onAndroidResult(reqId, JSON.stringify(res)));
+      },
+      setSystemBarColor() {},
+      saveLaunchTheme(...a) { savedThemeArgs = a; },
+      notifyUiReady() { notifyReadyCount += 1; },
+      hideKeyboard() {},
+    },
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     NodeFilter: { SHOW_TEXT: 4 },
     setTimeout, clearTimeout, setInterval, clearInterval,
     requestAnimationFrame: (fn) => { fn(); return 0; },
+    getComputedStyle: () => ({
+      getPropertyValue: (k) => ({ "--bg": "#181215", "--surface": "#21181c", "--paper": "#1e161a", "--accent": "#f09bb4", "--text": "#f3e7ec", "--muted": "#b59aa5" }[k] || ""),
+    }),
     matchMedia: () => ({ matches: true, addEventListener() {} }),
     getSelection: () => null,
     Event: class { constructor(t) { this.type = t; } },
@@ -1344,14 +1373,14 @@ function makeHarness(hintFn, bootFn, switchFn, loginFn = async () => ({ ok: true
   for (const rel of config.scripts) {
     vm.runInContext(fs.readFileSync(path.join(config.webDir, rel), "utf8"), ctx, { filename: rel });
   }
-  return { byId, docListeners, htmlEl, sandbox, errors };
+  return { byId, docListeners, htmlEl, sandbox, errors, getNotifyCount: () => notifyReadyCount, getSavedTheme: () => savedThemeArgs };
 }
 
 function makeBookBoot(isRemote) {
   return {
-    ok: true, app_version: "1.0.18", app_mode: "android", remote_mode: isRemote,
+    ok: true, app_version: "1.0.19", app_mode: "android", remote_mode: isRemote,
     server_url: isRemote ? "http://192.168.45.130:8090" : "",
-    server_version: isRemote ? "1.0.18" : "",
+    server_version: isRemote ? "1.0.19" : "",
     has_book: true, book_dir: isRemote ? "/srv/books/demo" : "/data/books/demo", last_scene_id: "sc_1",
     gdrive_status: { oauth_configured: false, signed_in: false, available: false },
     book: {
@@ -1361,7 +1390,7 @@ function makeBookBoot(isRemote) {
       ] }] }],
       hold_scenes: [], totals: { with_spaces: 2, without_spaces: 2 },
     },
-    app_state: { theme: "dark", palette: "nordic", recent_books: [], tsa_enabled: true, github_repo: "", auto_check_updates: false, client_mode: isRemote ? "server" : "local", server_url: "http://192.168.45.130:8090" },
+    app_state: { theme: "dark", palette: "pink", recent_books: [], tsa_enabled: true, github_repo: "", auto_check_updates: false, client_mode: isRemote ? "server" : "local", server_url: "http://192.168.45.130:8090" },
     editor_prefs: { source: "global", global: {}, book_override: {}, effective: { font_family: "serif", font_size: 18, line_height: 1.9, indent_mode: "fullwidth", indent_on_enter: true, export_first_line_indent: true } },
     text_transforms: { source: "global", global: [], book_override: [], effective: [] },
     notes_cuts: { free_memos: [], drawer: [] },
@@ -1376,81 +1405,91 @@ function stopAll(h) {
 }
 
 (async () => {
-  // Scenario A: server mode shows #serverConnectingModal IMMEDIATELY (0ms delay), allows instant local switch discarding stale initial bootstrap
+  // Scenario A: online server NEVER opens #serverConnectingModal; clears data-boot-pending and calls notifyUiReady once
+  let aModalEverOpened = false;
   const a = makeHarness(
-    async () => ({ ok: true, remote_mode: true, client_mode: "server", server_url: "http://192.168.45.130:8090", theme: "dark", palette: "nordic" }),
-    async () => { await new Promise((r) => setTimeout(r, 200)); return { ok: false, remote_mode: true, network_error: true, server_url: "http://192.168.45.130:8090", error: "timed out" }; },
+    async () => { await new Promise((r) => setTimeout(r, 30)); return makeBookBoot(true); },
     async () => makeBookBoot(false)
   );
-  const aInitPromise = Promise.all((a.docListeners["DOMContentLoaded"] || []).map((fn) => fn()));
-  await new Promise((r) => setTimeout(r, 20));
-  const aModalImmediate = !a.byId.serverConnectingModal.classList.contains("hidden");
-  const aBootModeServer = a.htmlEl.getAttribute("data-boot-mode") === "server";
-  const aDarkThemeImmediate = a.htmlEl.getAttribute("data-theme") === "dark";
-  await a.byId.serverConnSwitchLocalBtn.dispatchEvent({ type: "click" });
-  const aSwitchedLocal = a.sandbox.BW.state.remoteMode === false;
-  const aClearedAfterSwitch = a.byId.serverConnectingModal.classList.contains("hidden") && !a.htmlEl.getAttribute("data-boot-mode");
-  await aInitPromise;
-  await new Promise((r) => setTimeout(r, 40));
-  const aStayedLocalAfterStale = a.sandbox.BW.state.remoteMode === false && a.byId.serverConnectingModal.classList.contains("hidden") && !a.htmlEl.getAttribute("data-boot-mode");
+  const origA = a.byId.serverConnectingModal.classList.remove.bind(a.byId.serverConnectingModal.classList);
+  a.byId.serverConnectingModal.classList.remove = (...c) => { if (c.includes("hidden")) aModalEverOpened = true; origA(...c); };
+  for (const fn of a.docListeners["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 60));
+  const aNeverOpenedModal = !aModalEverOpened && a.byId.serverConnectingModal.classList.contains("hidden");
+  const aBootCleared = !a.htmlEl.getAttribute("data-boot-pending") && !a.htmlEl.getAttribute("data-boot-mode");
+  const aNotifiedOnce = a.getNotifyCount() === 1;
+  const aLaunchThemeSaved = Array.isArray(a.getSavedTheme()) && a.getSavedTheme()[0] === "#181215" && a.getSavedTheme()[4] === true;
   stopAll(a);
 
-  // Scenario B: fast server shows modal immediately while connecting, then closes modal & clears data-boot-mode once book loads
+  // Scenario B: offline server keeps native launch overlay while probing, then reveals recovery card directly (no cache btn when has_offline_cache=false)
   const b = makeHarness(
-    async () => ({ ok: true, remote_mode: true, client_mode: "server", server_url: "http://192.168.45.130:8090", theme: "light", palette: "pink" }),
-    async () => { await new Promise((r) => setTimeout(r, 50)); return makeBookBoot(true); },
+    async () => { await new Promise((r) => setTimeout(r, 80)); return { ok: false, remote_mode: true, network_error: true, has_offline_cache: false, server_url: "http://192.168.45.130:8090", error: "timed out" }; },
     async () => makeBookBoot(false)
   );
-  const bInitPromise = Promise.all((b.docListeners["DOMContentLoaded"] || []).map((fn) => fn()));
-  await new Promise((r) => setTimeout(r, 15));
-  const bShownWhileConnecting = !b.byId.serverConnectingModal.classList.contains("hidden") && b.htmlEl.getAttribute("data-boot-mode") === "server";
-  await bInitPromise;
-  await new Promise((r) => setTimeout(r, 40));
-  const bClosedAfterConnect = b.byId.serverConnectingModal.classList.contains("hidden") && !b.htmlEl.getAttribute("data-boot-mode");
+  const bInit = Promise.all((b.docListeners["DOMContentLoaded"] || []).map((fn) => fn()));
+  await new Promise((r) => setTimeout(r, 25));
+  const bHeldWhileProbing = b.htmlEl.getAttribute("data-boot-pending") === "true" && b.byId.serverConnectingModal.classList.contains("hidden") && b.getNotifyCount() === 0;
+  await bInit;
+  await new Promise((r) => setTimeout(r, 25));
+  const bRevealedDirectModal = !b.byId.serverConnectingModal.classList.contains("hidden") && b.htmlEl.getAttribute("data-boot-mode") === "server" && !b.htmlEl.getAttribute("data-boot-pending") && b.getNotifyCount() === 1;
+  const bCacheHiddenWhenAbsent = b.byId.serverConnOpenCacheBtn.classList.contains("hidden");
+  await b.byId.serverConnSwitchLocalBtn.dispatchEvent({ type: "click" });
+  const bSwitchedLocalClean = b.sandbox.BW.state.remoteMode === false && b.byId.serverConnectingModal.classList.contains("hidden") && !b.htmlEl.getAttribute("data-boot-mode");
   stopAll(b);
 
-  // Scenario C: password-protected server transitions data-boot-mode "server" -> "auth" -> cleared after login
+  // Scenario B2: offline server WITH cache shows #serverConnOpenCacheBtn
+  const b2 = makeHarness(
+    async () => ({ ok: false, remote_mode: true, network_error: true, has_offline_cache: true, server_url: "http://192.168.45.130:8090", error: "refused" }),
+    async () => makeBookBoot(false)
+  );
+  for (const fn of b2.docListeners["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 25));
+  const b2CacheShownWhenPresent = !b2.byId.serverConnOpenCacheBtn.classList.contains("hidden");
+  stopAll(b2);
+
+  // Scenario C: password-protected server opens #serverPasswordModal directly (no connecting modal)
+  let cModalEverOpened = false;
   let cAuthed = false;
   const c = makeHarness(
-    async () => ({ ok: true, remote_mode: true, client_mode: "server", server_url: "http://192.168.45.130:8090", theme: "light", palette: "pink" }),
     async () => cAuthed ? makeBookBoot(true) : { ok: false, remote_mode: true, auth_required: true, server_url: "http://192.168.45.130:8090", error: "비밀번호 필요" },
     async () => makeBookBoot(false),
     async () => { cAuthed = true; return { ok: true }; }
   );
+  const origC = c.byId.serverConnectingModal.classList.remove.bind(c.byId.serverConnectingModal.classList);
+  c.byId.serverConnectingModal.classList.remove = (...x) => { if (x.includes("hidden")) cModalEverOpened = true; origC(...x); };
   for (const fn of c.docListeners["DOMContentLoaded"] || []) await fn();
-  await new Promise((r) => setTimeout(r, 20));
-  const cAuthTransitionOk = c.htmlEl.getAttribute("data-boot-mode") === "auth" && !c.byId.serverPasswordModal.classList.contains("hidden") && c.byId.serverConnectingModal.classList.contains("hidden");
+  await new Promise((r) => setTimeout(r, 25));
+  const cAuthDirect = !cModalEverOpened && c.htmlEl.getAttribute("data-boot-mode") === "auth" && !c.byId.serverPasswordModal.classList.contains("hidden") && c.getNotifyCount() === 1;
   c.byId.serverPasswordInput.value = "pw";
   await c.byId.serverPasswordSubmitBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setTimeout(r, 40));
-  const cClearedAfterLogin = !c.htmlEl.getAttribute("data-boot-mode") && c.byId.serverPasswordModal.classList.contains("hidden");
+  const cAuthCleared = !c.htmlEl.getAttribute("data-boot-mode") && c.byId.serverPasswordModal.classList.contains("hidden");
   stopAll(c);
 
-  // Scenario D: local mode clears stale data-boot-mode="server" and never opens connecting modal
+  // Scenario D: local mode never opens connecting modal and notifies ready once
   const d = makeHarness(
-    async () => ({ ok: true, remote_mode: false, client_mode: "local", server_url: "", theme: "light", palette: "pink" }),
     async () => makeBookBoot(false),
     async () => makeBookBoot(false)
   );
-  d.htmlEl.setAttribute("data-boot-mode", "server");
   for (const fn of d.docListeners["DOMContentLoaded"] || []) await fn();
-  await new Promise((r) => setTimeout(r, 40));
-  const dClearedStale = !d.htmlEl.getAttribute("data-boot-mode") && d.byId.serverConnectingModal.classList.contains("hidden");
+  await new Promise((r) => setTimeout(r, 30));
+  const dLocalClean = d.byId.serverConnectingModal.classList.contains("hidden") && !d.htmlEl.getAttribute("data-boot-pending") && d.getNotifyCount() === 1;
   stopAll(d);
 
   process.stdout.write(JSON.stringify({
-    errors: [...a.errors, ...b.errors, ...c.errors, ...d.errors],
-    aModalImmediate,
-    aBootModeServer,
-    aDarkThemeImmediate,
-    aSwitchedLocal,
-    aClearedAfterSwitch,
-    aStayedLocalAfterStale,
-    bShownWhileConnecting,
-    bClosedAfterConnect,
-    cAuthTransitionOk,
-    cClearedAfterLogin,
-    dClearedStale,
+    errors: [...a.errors, ...b.errors, ...b2.errors, ...c.errors, ...d.errors],
+    aNeverOpenedModal,
+    aBootCleared,
+    aNotifiedOnce,
+    aLaunchThemeSaved,
+    bHeldWhileProbing,
+    bRevealedDirectModal,
+    bCacheHiddenWhenAbsent,
+    bSwitchedLocalClean,
+    b2CacheShownWhenPresent,
+    cAuthDirect,
+    cAuthCleared,
+    dLocalClean,
   }));
 })().catch((err) => {
   process.stderr.write(String(err && err.stack || err));
@@ -1459,14 +1498,14 @@ function stopAll(h) {
 """
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "cfg.json"
-            js_runner = Path(tmp) / "phase8_immediate_modal.js"
+            js_runner = Path(tmp) / "phase8_atomic_startup.js"
             cfg_path.write_text(
                 json.dumps({"webDir": str(WEB_DIR), "htmlIds": html_ids, "hasHidden": has_hidden, "scripts": scripts}),
                 encoding="utf-8",
             )
             js_runner.write_text(node_script, encoding="utf-8")
             proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
-            self.assertEqual(proc.returncode, 0, f"Immediate modal JS test failed:\n{proc.stderr}\n{proc.stdout}")
+            self.assertEqual(proc.returncode, 0, f"Atomic startup JS test failed:\n{proc.stderr}\n{proc.stdout}")
             data = json.loads(proc.stdout)
             self.assertEqual(data["errors"], [], f"Console errors: {data['errors']}")
             for k, v in data.items():

@@ -504,11 +504,12 @@ class WorkshopAPI:
                 "app_state": self._local_state_payload(state),
             }
 
-        probe = rc.probe_health(timeout=1.5)
+        probe = rc.probe_health(timeout=1.2)
         if not probe.get("ok"):
             return {
                 "ok": False,
                 "network_error": True,
+                "has_offline_cache": bool(self._remote_cache.get("snapshots", "bootstrap")),
                 "error": str(probe.get("error") or "서버에 연결할 수 없습니다."),
                 **base_local,
             }
@@ -530,6 +531,7 @@ class WorkshopAPI:
             return {
                 "ok": False,
                 "network_error": bool(remote.get("network_error")),
+                "has_offline_cache": bool(self._remote_cache.get("snapshots", "bootstrap")),
                 "error": str(remote.get("error") or "서버 초기화 실패"),
                 **base_local,
             }

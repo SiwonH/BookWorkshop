@@ -182,16 +182,7 @@
         document.documentElement.setAttribute("data-palette", String(hint.palette));
       }
     }
-    if (hint.client_mode === "server") {
-      if (typeof document !== "undefined" && document.documentElement) {
-        document.documentElement.setAttribute("data-boot-mode", "server");
-      }
-      const urlTxt = String(hint.server_url || "").trim();
-      const urlEl = $("serverConnectingUrlText");
-      if (urlEl && urlTxt) urlEl.textContent = urlTxt;
-      const inputEl = $("serverConnChangeUrlInput");
-      if (inputEl && urlTxt) inputEl.value = urlTxt;
-    }
+    // Restore theme only at first paint; never force serverConnectingModal open before health check completes.
   })();
 
   BW.device = {
@@ -284,6 +275,26 @@
         window.BookWorkshopAndroid?.setSystemBarColor?.(String(hex || ""), Boolean(isDark));
       } catch (_err) {
         // Ignore on desktop or older WebViews
+      }
+    },
+    saveLaunchTheme(bgHex, accentHex, textHex, mutedHex, isDark) {
+      try {
+        window.BookWorkshopAndroid?.saveLaunchTheme?.(
+          String(bgHex || ""),
+          String(accentHex || ""),
+          String(textHex || ""),
+          String(mutedHex || ""),
+          Boolean(isDark)
+        );
+      } catch (_err) {
+        // Ignore on desktop or older APKs
+      }
+    },
+    notifyUiReady() {
+      try {
+        window.BookWorkshopAndroid?.notifyUiReady?.();
+      } catch (_err) {
+        // Ignore on desktop or older APKs
       }
     },
   };
