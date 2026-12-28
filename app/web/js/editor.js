@@ -331,12 +331,16 @@
     editorState.manuscriptLocked = false;
     editorState.lockInitialized = true;
     if (reloadScene && editorState.sceneId && !editorState.queue.length && !editorState.pendingConflict) {
-      await openScene(editorState.sceneId, { keepUnlocked: true });
+      await openScene(editorState.sceneId, {
+        keepUnlocked: true,
+        focus: false,
+        restoreSelection: false,
+        keepScroll: true,
+      });
     }
     syncManuscriptLockDom();
     renderEditLockUi();
     startEditLockHeartbeat();
-    $("manuscriptEditor")?.focus();
     if (toastMsg) showToast(toastMsg, "success");
   }
 
@@ -359,7 +363,6 @@
       renderEditLockUi();
       setSaveStatus("offline", "오프라인 집필 중 · 연결 시 자동 동기화");
       showToast("오프라인 모드로 잠금을 해제했습니다 (연결 시 자동 동기화).", "info");
-      $("manuscriptEditor")?.focus();
       return;
     }
 
@@ -375,7 +378,6 @@
         renderEditLockUi();
         setSaveStatus("offline", "오프라인 집필 중 · 연결 시 자동 동기화");
         showToast("오프라인 모드로 잠금을 해제했습니다 (연결 시 자동 동기화).", "info");
-        $("manuscriptEditor")?.focus();
         return;
       }
       showToast(res?.error || "잠금 해제 요청에 실패했습니다.", "error");
@@ -1463,6 +1465,10 @@
   async function openScene(sceneId, options = {}) {
     if (!sceneId) return;
     ensureDefaultLock();
+    const willBeUnlocked = !editorState.manuscriptLocked || Boolean(options.keepUnlocked);
+    const shouldRestoreSelection = options.restoreSelection !== false && willBeUnlocked;
+    const shouldKeepScroll = Boolean(options.keepScroll);
+    const shouldFocus = options.focus !== false && willBeUnlocked;
     if (BW.state.activeChapterContinuousId || (editorState.sceneId && editorState.sceneId !== sceneId && !isWebMode())) {
       await flushCurrent();
     } else if (editorState.sceneId && editorState.sceneId !== sceneId && isWebMode()) {
@@ -1496,7 +1502,13 @@
           BW.state.activeChapterContinuousId = null;
           $("crumbPath").textContent = meta.location === "hold" ? "보류함 ›" : `${meta.part_title} › ${meta.chapter_title} ›`;
           $("crumbTitle").textContent = meta.scene?.title || sceneId;
-          renderSingleEditor(content, editorState.lineIndents, 0, 0, { keepScroll: false });
+          renderSingleEditor(content, editorState.lineIndents, 0, 0, {
+            restoreSelection: shouldRestoreSelection,
+            keepScroll: shouldKeepScroll,
+          });
+          if (options.keepUnlocked) {
+            editorState.manuscriptLocked = false;
+          }
           syncManuscriptLockDom();
           renderEditLockUi();
           hideSelectionMetrics();
@@ -1545,7 +1557,10 @@
     titleEl.textContent = meta.scene.title;
     titleEl.title = "클릭하여 씬 이름 변경";
 
-    renderSingleEditor(doc.content, editorState.lineIndents, 0, 0, { keepScroll: false });
+    renderSingleEditor(doc.content, editorState.lineIndents, 0, 0, {
+      restoreSelection: shouldRestoreSelection,
+      keepScroll: shouldKeepScroll,
+    });
     if (options.keepUnlocked) {
       editorState.manuscriptLocked = false;
     }
@@ -1562,7 +1577,9 @@
     updateFooterAndInspector(doc.content);
     BW.tree.renderTree(BW.state.book);
     BW.app?.closeMobileOverlays?.();
-    $("manuscriptEditor")?.focus();
+    if (shouldFocus) {
+      $("manuscriptEditor")?.focus();
+    }
 
     if (isWebMode()) {
       const outbox = await BW.offline?.getOutbox?.(sceneId);
@@ -1571,7 +1588,10 @@
           editorState.lastQueuedContent = String(outbox.draft_content ?? doc.content);
           editorState.lineIndents = normalizedLineIndents(editorState.lastQueuedContent, outbox.line_indents || res.indents || []);
           editorState.queue = outbox.ops.slice();
-          renderSingleEditor(editorState.lastQueuedContent, editorState.lineIndents, 0, 0, { keepScroll: false });
+          renderSingleEditor(editorState.lastQueuedContent, editorState.lineIndents, 0, 0, {
+            restoreSelection: shouldRestoreSelection,
+            keepScroll: shouldKeepScroll,
+          });
           updateFooterAndInspector(editorState.lastQueuedContent);
           updateOfflineUiState(editorState.queue.length);
           processQueue();

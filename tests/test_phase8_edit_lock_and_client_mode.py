@@ -554,6 +554,7 @@ const api = {
     return lockPayload(cid);
   },
   async request_edit_lock(cid, label, force) {
+    if (srv.mode !== "online") return { ok: false, network_error: true, error: "offline" };
     if (!srv.holderId || srv.holderId === cid || force) {
       srv.holderId = cid; srv.holderLabel = label; srv.epoch += 1; srv.holderStale = false;
       return { ...lockPayload(cid), status: "granted", forced: Boolean(force) };
@@ -584,6 +585,10 @@ const api = {
 };
 
 const errors = [];
+let focusCount = 0;
+let addRangeCount = 0;
+byId.manuscriptEditor.focus = () => { focusCount += 1; };
+byId.editorScroll.scrollTop = 0;
 const sandbox = {
   console: { log() {}, warn() {}, error: (...a) => errors.push(a.join(" ")) },
   document: mockDoc,
@@ -595,7 +600,7 @@ const sandbox = {
   setTimeout, clearTimeout, setInterval, clearInterval,
   requestAnimationFrame: (fn) => { fn(); return 0; },
   matchMedia: () => ({ matches: false, addEventListener() {} }),
-  getSelection: () => null,
+  getSelection: () => ({ rangeCount: 0, isCollapsed: true, anchorNode: null, focusNode: null, removeAllRanges() {}, addRange() { addRangeCount += 1; } }),
   Event: class { constructor(t) { this.type = t; } },
 };
 sandbox.window = sandbox;
@@ -627,17 +632,43 @@ for (const rel of config.scripts) {
   const startsLocked = byId.manuscriptEditor.contentEditable === "false";
   const bannerWarning = byId.editLockBanner.classList.contains("is-warning") && byId.editLockBannerText.textContent.includes("다른 PC");
 
-  // 3. Handover waits & loads other PC final text
+  // 3. Handover waits & loads other PC final text without auto-focus, caret jump, or scroll reset
+  byId.editorScroll.scrollTop = 420;
+  focusCount = 0;
+  addRangeCount = 0;
   await byId.editLockActionBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setTimeout(r, 950));
   const unlockedAfterHandover = byId.manuscriptEditor.contentEditable === "true" && byId.manuscriptEditor.textContent === "다른 PC 마지막 저장본!";
+  const handoverNoFocusOrJump = focusCount === 0 && addRangeCount === 0 && byId.editorScroll.scrollTop === 420;
 
-  // 4. Prefetched Scene 2 opens offline
+  // 3b. Scene switch while ALREADY unlocked DOES focus editor
+  focusCount = 0;
+  addRangeCount = 0;
+  await sandbox.BW.editor.openScene("sc_2");
+  const openSceneFocusedWhenUnlocked = focusCount > 0;
+
+  // 3c. Server mode direct granted unlock (no other holder) does NOT focus, jump caret, or reset scroll
+  await byId.lockModeBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 40));
+  byId.editorScroll.scrollTop = 260;
+  focusCount = 0;
+  addRangeCount = 0;
+  await byId.lockModeBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 40));
+  const serverDirectNoFocusOrJump = byId.manuscriptEditor.contentEditable === "true" && focusCount === 0 && addRangeCount === 0 && byId.editorScroll.scrollTop === 260;
+
+  // 4. Prefetched Scene 2 opens offline; Server mode offline unlock does NOT focus, jump caret, or reset scroll
   await byId.lockModeBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setTimeout(r, 40));
   srv.mode = "offline";
   await sandbox.BW.editor.openScene("sc_2");
   const prefetchedOk = byId.manuscriptEditor.textContent === "2화 미리캐시 원고";
+  byId.editorScroll.scrollTop = 180;
+  focusCount = 0;
+  addRangeCount = 0;
+  await byId.lockModeBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 40));
+  const serverOfflineNoFocusOrJump = byId.manuscriptEditor.contentEditable === "true" && focusCount === 0 && addRangeCount === 0 && byId.editorScroll.scrollTop === 180;
 
   // 5. Mid-session disconnect alert triggers after threshold & clears on recovery
   sandbox.BW.editor.setOfflineAlertThresholdMs(150);
@@ -654,9 +685,13 @@ for (const rel of config.scripts) {
   await byId.switchLocalModeBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setTimeout(r, 60));
   const localStartsLocked = byId.manuscriptEditor.contentEditable === "false" && byId.editLockBanner.classList.contains("hidden");
+  byId.editorScroll.scrollTop = 310;
+  focusCount = 0;
+  addRangeCount = 0;
   await byId.lockModeBtn.dispatchEvent({ type: "click" });
   const localUnlockedViaHeader = byId.manuscriptEditor.contentEditable === "true";
-  const liveSwitchedLocal = sandbox.BW.state.remoteMode === false && localStartsLocked && localUnlockedViaHeader;
+  const localNoFocusOrJump = focusCount === 0 && addRangeCount === 0 && byId.editorScroll.scrollTop === 310;
+  const liveSwitchedLocal = sandbox.BW.state.remoteMode === false && localStartsLocked && localUnlockedViaHeader && localNoFocusOrJump;
 
   // 7. Sequential retry & stale-retry discard when switching to local mode mid-flight
   srv.mode = "unreachable";
@@ -692,11 +727,16 @@ for (const rel of config.scripts) {
     startsLocked,
     bannerWarning,
     unlockedAfterHandover,
+    handoverNoFocusOrJump,
+    openSceneFocusedWhenUnlocked,
+    serverDirectNoFocusOrJump,
     prefetchedOk,
+    serverOfflineNoFocusOrJump,
     alertHiddenInitially,
     alertShownAfterThreshold,
     alertClearedOnRecovery,
     liveSwitchedLocal,
+    localNoFocusOrJump,
     sequentialNoOverlap,
     staleRetryIgnored,
   }));
