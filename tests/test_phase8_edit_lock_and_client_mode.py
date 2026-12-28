@@ -792,6 +792,15 @@ for (const rel of config.scripts) {
                 proxy = JsApiProxy(api)
                 pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
                 try:
+                    t0_hint = time.monotonic()
+                    hint = proxy.get_startup_hint()
+                    dt_hint = time.monotonic() - t0_hint
+                    self.assertTrue(hint["ok"], hint)
+                    self.assertTrue(hint["remote_mode"])
+                    self.assertEqual(hint["client_mode"], "server")
+                    self.assertEqual(hint["server_url"], f"http://127.0.0.1:{port}")
+                    self.assertLess(dt_hint, 0.1, f"get_startup_hint took too long: {dt_hint:.3f}s")
+
                     t0 = time.monotonic()
                     boot = proxy.get_bootstrap()
                     dt_boot = time.monotonic() - t0
@@ -1166,6 +1175,283 @@ for (const rel of config.scripts) {
             js_runner.write_text(node_script, encoding="utf-8")
             proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
             self.assertEqual(proc.returncode, 0, f"Server availability banner JS test failed:\n{proc.stderr}\n{proc.stdout}")
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["errors"], [], f"Console errors: {data['errors']}")
+            for k, v in data.items():
+                if k == "errors":
+                    continue
+                self.assertTrue(v, f"Assertion '{k}' failed: {data}")
+
+    def test_js_startup_splash_and_early_connecting_modal_no_empty_editor_flash(self) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+
+        html = (WEB_DIR / "index.html").read_text(encoding="utf-8")
+        html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
+        has_hidden = {}
+        for m in re.finditer(r'<[^>]*\bid=["\']([^"\']+)["\'][^>]*>', html):
+            cls_match = re.search(r'class=["\']([^"\']*)["\']', m.group(0))
+            has_hidden[m.group(1)] = bool(cls_match and "hidden" in cls_match.group(1).split())
+        scripts = re.findall(r'<script[^>]+src=["\']([^"\']+\.js)["\']', html)
+
+        node_script = r"""
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+const config = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+
+class MockClassList {
+  constructor() { this.set = new Set(); }
+  add(...c) { c.forEach((x) => x && this.set.add(x)); }
+  remove(...c) { c.forEach((x) => this.set.delete(x)); }
+  contains(c) { return this.set.has(c); }
+  toggle(c, force) {
+    if (force === undefined) {
+      if (this.set.has(c)) { this.set.delete(c); return false; }
+      this.set.add(c); return true;
+    }
+    if (force) this.set.add(c); else this.set.delete(c);
+    return Boolean(force);
+  }
+}
+
+class MockNode {
+  constructor(tag, id = "") {
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id;
+    this.nodeType = tag === "#text" ? 3 : (tag === "#frag" ? 11 : 1);
+    this.className = "";
+    this.classList = new MockClassList();
+    this.dataset = {};
+    this.attrs = {};
+    this.style = { props: {}, setProperty(k, v) { this.props[k] = v; }, removeProperty(k) { delete this.props[k]; } };
+    this.listeners = {};
+    this.childNodes = [];
+    this.nodeValue = "";
+    this._text = "";
+    this.innerHTML = "";
+    this.value = "";
+    this.checked = false;
+    this.disabled = false;
+  }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return this.attrs[k] || null; }
+  get textContent() {
+    if (this.nodeType === 3) return this.nodeValue;
+    if (this.childNodes.length) return this.childNodes.map((c) => c.textContent).join("");
+    return this._text;
+  }
+  set textContent(v) {
+    if (this.nodeType === 3) this.nodeValue = String(v ?? "");
+    else { this._text = String(v ?? ""); this.childNodes = []; }
+  }
+  addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+  removeEventListener() {}
+  async dispatchEvent(e) {
+    const fns = this.listeners[e.type] || [];
+    for (const fn of fns) await fn({ preventDefault() {}, stopPropagation() {}, target: this, currentTarget: this, ...e });
+  }
+  appendChild(n) {
+    if (!n) return n;
+    if (n.nodeType === 11) { for (const ch of n.childNodes) this.appendChild(ch); return n; }
+    this.childNodes.push(n);
+    return n;
+  }
+  append(...ns) { ns.forEach((n) => this.appendChild(n)); }
+  replaceChildren(...ns) { this.childNodes = []; this.append(...ns); }
+  remove() {}
+  focus() {}
+  select() {}
+  contains(n) { return n === this || this.childNodes.some((c) => c.contains && c.contains(n)); }
+  querySelector() { return null; }
+  querySelectorAll() { return []; }
+  getBoundingClientRect() { return { top: 0, bottom: 100, left: 0, right: 100, width: 100, height: 100 }; }
+}
+
+function makeHarness(hintFn, bootFn, switchFn) {
+  const byId = {};
+  for (const id of config.htmlIds) {
+    const el = new MockNode("div", id);
+    if (config.hasHidden[id]) el.classList.add("hidden");
+    byId[id] = el;
+  }
+  const docListeners = {};
+  const htmlEl = new MockNode("html");
+  htmlEl.setAttribute("data-theme", "light");
+  htmlEl.setAttribute("data-palette", "pink");
+  const mockDoc = {
+    readyState: "loading",
+    visibilityState: "visible",
+    hidden: false,
+    documentElement: htmlEl,
+    body: new MockNode("body"),
+    getElementById: (id) => byId[id] || null,
+    createElement: (tag) => new MockNode(tag),
+    createTextNode: (t) => { const n = new MockNode("#text"); n.textContent = t; return n; },
+    createDocumentFragment: () => new MockNode("#frag"),
+    createTreeWalker: () => ({ nextNode: () => null }),
+    createRange: () => ({ setStart() {}, setEnd() {}, cloneRange() { return this; }, getBoundingClientRect() { return { top: 0, bottom: 20, height: 20, width: 1 }; } }),
+    addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const api = {
+    get_startup_hint: hintFn,
+    get_bootstrap: bootFn,
+    switch_to_local_mode: switchFn,
+    async open_scene(sid) {
+      return {
+        ok: true,
+        document: { scene_id: sid, content: "본문", revision: 1, disk_revision: 1, dirty: false },
+        meta: { location: "tree", part_title: "1부", chapter_title: "1장", scene: { id: sid, title: "1화" } },
+        indents: [0],
+      };
+    },
+    async get_backup_status() { return { ok: true, status: { oauth_configured: false, signed_in: false, history: [] }, settings: {} }; },
+    async get_installer_downloads() { return { ok: true, configured: false }; },
+    async check_remote_sync() { return { ok: true, has_newer: false }; },
+    async get_edit_lock_status() { return { ok: true, enabled: true, has_holder: false, locked_by_other: false }; },
+    async export_offline_cache_bundle() { return { ok: true, total_scenes: 1, updated_count: 0, scenes: [] }; },
+    async remote_cache_put() { return { ok: true }; },
+    async remote_cache_get() { return { ok: true, value: null }; },
+    async remote_cache_delete() { return { ok: true }; },
+    async remote_cache_list() { return { ok: true, items: [] }; },
+  };
+  const errors = [];
+  const sandbox = {
+    console: { log() {}, warn() {}, error: (...a) => errors.push(a.join(" ")) },
+    document: mockDoc,
+    location: { protocol: "file:", hostname: "", origin: "null", replace() {} },
+    navigator: { onLine: true, userAgent: "Android" },
+    pywebview: { api },
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4 },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    requestAnimationFrame: (fn) => { fn(); return 0; },
+    matchMedia: () => ({ matches: true, addEventListener() {} }),
+    getSelection: () => null,
+    Event: class { constructor(t) { this.type = t; } },
+  };
+  sandbox.window = sandbox;
+  sandbox.window.addEventListener = () => {};
+  sandbox.window.removeEventListener = () => {};
+  const ctx = vm.createContext(sandbox);
+  for (const rel of config.scripts) {
+    vm.runInContext(fs.readFileSync(path.join(config.webDir, rel), "utf8"), ctx, { filename: rel });
+  }
+  return { byId, docListeners, htmlEl, sandbox, errors };
+}
+
+function makeBookBoot(isRemote) {
+  return {
+    ok: true, app_version: "1.0.17", app_mode: "android", remote_mode: isRemote,
+    server_url: isRemote ? "http://192.168.45.130:8090" : "",
+    server_version: isRemote ? "1.0.17" : "",
+    has_book: true, book_dir: isRemote ? "/srv/books/demo" : "/data/books/demo", last_scene_id: "sc_1",
+    gdrive_status: { oauth_configured: false, signed_in: false, available: false },
+    book: {
+      title: "테스트", author: "작가", subtitle: "", front_matter: {}, back_matter: {},
+      parts: [{ id: "pt_1", title: "1부", collapsed: false, with_spaces: 2, chapters: [{ id: "ch_1", title: "1장", collapsed: false, with_spaces: 2, scenes: [
+        { id: "sc_1", title: "1화", metrics: { with_spaces: 2, without_spaces: 2, lines: 1, paragraphs: 1 } },
+      ] }] }],
+      hold_scenes: [], totals: { with_spaces: 2, without_spaces: 2 },
+    },
+    app_state: { theme: "dark", palette: "nordic", recent_books: [], tsa_enabled: true, github_repo: "", auto_check_updates: false, client_mode: isRemote ? "server" : "local", server_url: "http://192.168.45.130:8090" },
+    editor_prefs: { source: "global", global: {}, book_override: {}, effective: { font_family: "serif", font_size: 18, line_height: 1.9, indent_mode: "fullwidth", indent_on_enter: true, export_first_line_indent: true } },
+    text_transforms: { source: "global", global: [], book_override: [], effective: [] },
+    notes_cuts: { free_memos: [], drawer: [] },
+  };
+}
+
+(async () => {
+  // Scenario A: unreachable / slow initial server probe shows splash immediately, opens connecting modal after grace while still pending, allows instant local switch discarding stale bootstrap
+  const a = makeHarness(
+    async () => ({ ok: true, remote_mode: true, client_mode: "server", server_url: "http://192.168.45.130:8090", theme: "dark", palette: "nordic" }),
+    async () => { await new Promise((r) => setTimeout(r, 220)); return { ok: false, remote_mode: true, network_error: true, server_url: "http://192.168.45.130:8090", error: "timed out" }; },
+    async () => makeBookBoot(false)
+  );
+  const aSplashVisibleAtStart = !a.byId.startupSplash.classList.contains("hidden");
+  a.sandbox.BW.app.setStartupConnectGraceMs(40);
+  const aInitPromise = Promise.all((a.docListeners["DOMContentLoaded"] || []).map((fn) => fn()));
+  await new Promise((r) => setTimeout(r, 85));
+  const aModalOpenedEarly = !a.byId.serverConnectingModal.classList.contains("hidden");
+  const aSplashCoversEditor = !a.byId.startupSplash.classList.contains("hidden");
+  const aDarkThemeEarly = a.htmlEl.getAttribute("data-theme") === "dark";
+  await a.byId.serverConnSwitchLocalBtn.dispatchEvent({ type: "click" });
+  const aSwitchedLocal = a.sandbox.BW.state.remoteMode === false;
+  const aBothHiddenAfterSwitch = a.byId.serverConnectingModal.classList.contains("hidden") && a.byId.startupSplash.classList.contains("hidden");
+  await aInitPromise;
+  await new Promise((r) => setTimeout(r, 60));
+  const aStayedLocalAfterStale = a.sandbox.BW.state.remoteMode === false && a.byId.serverConnectingModal.classList.contains("hidden") && a.byId.startupSplash.classList.contains("hidden");
+  a.sandbox.BW.app.stopServerConnectRetry();
+  a.sandbox.BW.app.stopServerAvailabilityWatch();
+  a.sandbox.BW.editor.stopOfflineWatch();
+  a.sandbox.BW.editor.stopEditLockTimers();
+
+  // Scenario B: fast server skips connecting modal and hides splash after render
+  let bModalEverOpened = false;
+  const b = makeHarness(
+    async () => ({ ok: true, remote_mode: true, client_mode: "server", server_url: "http://192.168.45.130:8090", theme: "light", palette: "pink" }),
+    async () => { await new Promise((r) => setTimeout(r, 15)); return makeBookBoot(true); },
+    async () => makeBookBoot(false)
+  );
+  b.sandbox.BW.app.setStartupConnectGraceMs(140);
+  const origRemove = b.byId.serverConnectingModal.classList.remove.bind(b.byId.serverConnectingModal.classList);
+  b.byId.serverConnectingModal.classList.remove = (...c) => { if (c.includes("hidden")) bModalEverOpened = true; origRemove(...c); };
+  for (const fn of b.docListeners["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 180));
+  const bSplashHidden = b.byId.startupSplash.classList.contains("hidden");
+  const bModalSkipped = !bModalEverOpened && b.byId.serverConnectingModal.classList.contains("hidden");
+  b.sandbox.BW.app.stopServerConnectRetry();
+  b.sandbox.BW.app.stopServerAvailabilityWatch();
+  b.sandbox.BW.editor.stopOfflineWatch();
+  b.sandbox.BW.editor.stopEditLockTimers();
+
+  // Scenario C: local mode startup hides splash cleanly
+  const c = makeHarness(
+    async () => ({ ok: true, remote_mode: false, client_mode: "local", server_url: "", theme: "light", palette: "pink" }),
+    async () => makeBookBoot(false),
+    async () => makeBookBoot(false)
+  );
+  for (const fn of c.docListeners["DOMContentLoaded"] || []) await fn();
+  await new Promise((r) => setTimeout(r, 40));
+  const cSplashHidden = c.byId.startupSplash.classList.contains("hidden");
+  const cModalHidden = c.byId.serverConnectingModal.classList.contains("hidden");
+  c.sandbox.BW.app.stopServerConnectRetry();
+  c.sandbox.BW.app.stopServerAvailabilityWatch();
+  c.sandbox.BW.editor.stopOfflineWatch();
+  c.sandbox.BW.editor.stopEditLockTimers();
+
+  process.stdout.write(JSON.stringify({
+    errors: [...a.errors, ...b.errors, ...c.errors],
+    aSplashVisibleAtStart,
+    aModalOpenedEarly,
+    aSplashCoversEditor,
+    aDarkThemeEarly,
+    aSwitchedLocal,
+    aBothHiddenAfterSwitch,
+    aStayedLocalAfterStale,
+    bSplashHidden,
+    bModalSkipped,
+    cSplashHidden,
+    cModalHidden,
+  }));
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err));
+  process.exit(1);
+});
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "cfg.json"
+            js_runner = Path(tmp) / "phase8_startup_splash.js"
+            cfg_path.write_text(
+                json.dumps({"webDir": str(WEB_DIR), "htmlIds": html_ids, "hasHidden": has_hidden, "scripts": scripts}),
+                encoding="utf-8",
+            )
+            js_runner.write_text(node_script, encoding="utf-8")
+            proc = subprocess.run([node_bin, str(js_runner), str(cfg_path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, f"Startup splash JS test failed:\n{proc.stderr}\n{proc.stdout}")
             data = json.loads(proc.stdout)
             self.assertEqual(data["errors"], [], f"Console errors: {data['errors']}")
             for k, v in data.items():

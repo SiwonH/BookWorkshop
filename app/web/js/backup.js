@@ -801,6 +801,7 @@
       BW.editor?.stopEditLockTimers?.();
       const res = await BW.api.callApi("set_server_connection", "server", rawUrl);
       if (!res || !res.ok) return showToast(res?.error || "서버 연결 전환 실패", "error");
+      BW.bootHint?.save?.({ client_mode: "server", server_url: res.server_url || rawUrl });
       showToast(`내 서버(${res.server_url})로 전환합니다…`, "info");
       await BW.app?.reloadFromBackend?.();
     });
@@ -822,6 +823,7 @@
       BW.editor?.stopEditLockTimers?.();
       const res = await BW.api.callApi("switch_to_local_mode", false);
       if (!res || !res.ok) return showToast(res?.error || "로컬 모드 전환 실패", "error");
+      BW.bootHint?.save?.({ client_mode: "local" });
       await BW.app?.applyBootstrapPayload?.(res);
       showToast("로컬 모드로 전환했습니다.", "success");
     });

@@ -143,6 +143,57 @@
     return isAndroidHost() ? "Android 앱" : "PC 앱 (Windows)";
   }
 
+  function loadBootHint() {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage) return null;
+      const raw = localStorage.getItem("bw_boot_hint");
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function saveBootHint(patch) {
+    try {
+      if (typeof localStorage === "undefined" || !localStorage || !patch || typeof patch !== "object") return;
+      const prev = loadBootHint() || {};
+      const next = { ...prev, ...patch };
+      localStorage.setItem("bw_boot_hint", JSON.stringify(next));
+    } catch (_err) {
+      // Ignore storage quota/privacy mode errors
+    }
+  }
+
+  BW.bootHint = {
+    load: loadBootHint,
+    save: saveBootHint,
+  };
+
+  (function applyInitialBootHint() {
+    const hint = loadBootHint();
+    if (!hint) return;
+    if (typeof document !== "undefined" && document.documentElement) {
+      if (hint.theme === "light" || hint.theme === "dark") {
+        document.documentElement.setAttribute("data-theme", hint.theme);
+      }
+      if (hint.palette) {
+        document.documentElement.setAttribute("data-palette", String(hint.palette));
+      }
+    }
+    if (hint.client_mode === "server") {
+      const statusEl = $("startupSplashStatus");
+      if (statusEl) statusEl.textContent = "서버에 연결하는 중…";
+      const urlEl = $("startupSplashUrl");
+      const urlTxt = String(hint.server_url || "").trim();
+      if (urlEl && urlTxt) {
+        urlEl.textContent = urlTxt;
+        urlEl.classList?.remove?.("hidden");
+      }
+    }
+  })();
+
   BW.device = {
     getId: getDeviceId,
     getLabel: getDeviceLabel,

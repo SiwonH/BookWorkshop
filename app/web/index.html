@@ -1014,6 +1014,16 @@
 <button class="mobile-unlock-fab mobile-only hidden" id="mobileUnlockFab" type="button">🔓 잠금 해제</button>
 <div class="mobile-dim mobile-only hidden" id="mobileDim"></div>
 
+<!-- 초기 구동 커버 (빈 집필창 깜빡임 방지) -->
+<div class="startup-splash" id="startupSplash" role="status" aria-live="polite">
+  <div class="startup-splash-card">
+    <div class="startup-splash-logo" aria-hidden="true">B</div>
+    <div class="startup-splash-title">BookWorkshop</div>
+    <div class="startup-splash-status" id="startupSplashStatus">작업실을 여는 중…</div>
+    <div class="startup-splash-url hidden" id="startupSplashUrl"></div>
+  </div>
+</div>
+
 <!-- 토스트 -->
 <div class="toast-stack" id="toastContainer"></div>
 </body>

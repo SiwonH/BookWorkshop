@@ -476,6 +476,18 @@ class WorkshopAPI:
                 pass
         return self._ok(**payload)
 
+    def get_startup_hint(self) -> dict[str, Any]:
+        with self._lock:
+            state = self.app_state.load()
+            rc = self._remote_client
+            return self._ok(
+                remote_mode=rc is not None,
+                client_mode=str(state.get("client_mode") or "local"),
+                server_url=rc.server_url if rc is not None else str(state.get("server_url") or ""),
+                theme=str(state.get("theme") or "light"),
+                palette=str(state.get("palette") or "pink"),
+            )
+
     def get_bootstrap(self) -> dict[str, Any]:
         with self._lock:
             state = self.app_state.load()
@@ -2555,6 +2567,7 @@ class JsApiProxy:
         "is_remote_active",
     })
     _LOCAL_ONLY_METHODS = frozenset({
+        "get_startup_hint",
         "get_bootstrap",
         "test_server_connection",
         "set_server_connection",
