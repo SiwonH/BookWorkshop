@@ -241,6 +241,9 @@
 
   let serverConnectRetryTimer = null;
   let serverConnectAttempts = 0;
+  let serverConnectBusy = false;
+  let serverConnectSwitching = false;
+  let serverConnectGen = 0;
 
   const serverWatch = {
     timer: null,
@@ -477,15 +480,118 @@
     }
   }
 
-  function stopServerConnectRetry() {
+  function formatConnectError(raw) {
+    const msg = String(raw || "").trim();
+    if (!msg) return "";
+    const low = msg.toLowerCase();
+    if (low.includes("timed out") || low.includes("timeout")) {
+      return "응답 시간 초과 (Wi-Fi·서버 상태를 확인하세요)";
+    }
+    if (low.includes("refused")) {
+      return "서버가 꺼져 있거나 포트가 닫혀 있습니다";
+    }
+    if (low.includes("unreachable") || low.includes("failed") || low.includes("no route")) {
+      return "네트워크에 연결할 수 없습니다";
+    }
+    return msg;
+  }
+
+  function setServerConnectingModalBusy(busy, msg = "") {
+    serverConnectSwitching = Boolean(busy);
+    [
+      "serverConnSwitchLocalPullBtn",
+      "serverConnSwitchLocalBtn",
+      "serverConnOpenCacheBtn",
+      "serverConnChangeUrlBtn",
+      "serverPasswordLocalBtn",
+    ].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = serverConnectSwitching;
+    });
+    if (msg && $("serverConnectingStatusText")) {
+      $("serverConnectingStatusText").textContent = msg;
+    }
+  }
+
+  function clearServerConnectRetryTimer() {
     if (serverConnectRetryTimer !== null) {
-      clearInterval(serverConnectRetryTimer);
+      clearTimeout(serverConnectRetryTimer);
       serverConnectRetryTimer = null;
     }
+  }
+
+  function stopServerConnectRetry() {
+    serverConnectGen += 1;
+    clearServerConnectRetryTimer();
     serverConnectAttempts = 0;
+    serverConnectBusy = false;
+  }
+
+  function isServerConnectingModalVisible() {
+    const modal = $("serverConnectingModal");
+    return Boolean(modal && !modal.classList.contains("hidden"));
+  }
+
+  function scheduleNextServerConnectRetry(delayMs = 3000) {
+    clearServerConnectRetryTimer();
+    if (!isServerConnectingModalVisible() || serverConnectSwitching) return;
+    if (document.hidden || document.visibilityState === "hidden") return;
+    const gen = serverConnectGen;
+    serverConnectRetryTimer = setTimeout(() => {
+      serverConnectRetryTimer = null;
+      runServerConnectRetryOnce(gen);
+    }, Math.max(200, Number(delayMs) || 3000));
+  }
+
+  async function runServerConnectRetryOnce(gen = serverConnectGen) {
+    if (gen !== serverConnectGen || serverConnectBusy || serverConnectSwitching) return;
+    if (!isServerConnectingModalVisible()) {
+      stopServerConnectRetry();
+      return;
+    }
+    if (document.hidden || document.visibilityState === "hidden") {
+      clearServerConnectRetryTimer();
+      return;
+    }
+    serverConnectBusy = true;
+    serverConnectAttempts += 1;
+    if ($("serverConnectingStatusText")) {
+      $("serverConnectingStatusText").textContent = `서버 연결 재시도 중 (${serverConnectAttempts}회)…`;
+    }
+    let retryBoot = null;
+    try {
+      retryBoot = await BW.api.callApi("get_bootstrap");
+    } catch (err) {
+      retryBoot = { ok: false, network_error: true, error: err && err.message ? err.message : String(err) };
+    } finally {
+      serverConnectBusy = false;
+    }
+    if (gen !== serverConnectGen || serverConnectSwitching || !isServerConnectingModalVisible()) {
+      return;
+    }
+    if (retryBoot && retryBoot.ok) {
+      stopServerConnectRetry();
+      $("serverConnectingModal")?.classList.add("hidden");
+      await applyBootstrapPayload(retryBoot);
+      setTimeout(() => runBackgroundStartupChecks(retryBoot), 400);
+      showToast("서버에 연결되었습니다.", "success");
+    } else if (retryBoot && retryBoot.auth_required) {
+      stopServerConnectRetry();
+      showServerPasswordModal(retryBoot);
+    } else {
+      const reason = formatConnectError(retryBoot?.error);
+      if ($("serverConnectingStatusText")) {
+        $("serverConnectingStatusText").textContent = reason
+          ? `자동으로 3초마다 재시도합니다 (${serverConnectAttempts}회 실패) · ${reason}`
+          : `자동으로 3초마다 재시도합니다 (${serverConnectAttempts}회 실패).`;
+      }
+      scheduleNextServerConnectRetry(3000);
+    }
   }
 
   function showServerConnectingModal(boot) {
+    stopServerConnectRetry();
+    setServerConnectingModalBusy(false);
     const url = String(boot?.server_url || BW.state.serverUrl || "").trim();
     if (boot?.app_state) {
       BW.state.appState = boot.app_state;
@@ -495,37 +601,16 @@
     BW.state.serverUrl = url;
     if ($("serverConnectingUrlText")) $("serverConnectingUrlText").textContent = url;
     if ($("serverConnChangeUrlInput")) $("serverConnChangeUrlInput").value = url;
+    const reason = formatConnectError(boot?.error);
     if ($("serverConnectingStatusText")) {
-      $("serverConnectingStatusText").textContent = `자동으로 3초마다 재시도합니다. ${boot?.error || ""}`.trim();
+      $("serverConnectingStatusText").textContent = reason
+        ? `자동으로 3초마다 재시도합니다 · ${reason}`
+        : "자동으로 3초마다 재시도합니다…";
     }
     $("bookTitleHeading") && ($("bookTitleHeading").textContent = "서버 연결 중...");
     $("serverPasswordModal")?.classList.add("hidden");
     $("serverConnectingModal")?.classList.remove("hidden");
-    if (serverConnectRetryTimer === null) {
-      serverConnectRetryTimer = setInterval(async () => {
-        if ($("serverConnectingModal")?.classList.contains("hidden")) {
-          stopServerConnectRetry();
-          return;
-        }
-        serverConnectAttempts += 1;
-        if ($("serverConnectingStatusText")) {
-          $("serverConnectingStatusText").textContent = `서버 연결 재시도 중 (${serverConnectAttempts}회)…`;
-        }
-        const retryBoot = await BW.api.callApi("get_bootstrap");
-        if (retryBoot && retryBoot.ok) {
-          stopServerConnectRetry();
-          $("serverConnectingModal")?.classList.add("hidden");
-          await applyBootstrapPayload(retryBoot);
-          setTimeout(() => runBackgroundStartupChecks(retryBoot), 400);
-          showToast("서버에 연결되었습니다.", "success");
-        } else if (retryBoot && retryBoot.auth_required) {
-          stopServerConnectRetry();
-          showServerPasswordModal(retryBoot);
-        } else if ($("serverConnectingStatusText")) {
-          $("serverConnectingStatusText").textContent = `자동으로 3초마다 재시도합니다 (${serverConnectAttempts}회 실패). ${retryBoot?.error || ""}`.trim();
-        }
-      }, 3000);
-    }
+    scheduleNextServerConnectRetry(3000);
   }
 
   function showServerPasswordModal(boot) {
@@ -993,7 +1078,14 @@
       });
     });
     document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
-      if (backdrop.id === "dialogModal" || backdrop.id === "googleLoginModal" || backdrop.id === "shutdownModal" || backdrop.id === "conflictResolveModal") return;
+      if (
+        backdrop.id === "dialogModal" ||
+        backdrop.id === "googleLoginModal" ||
+        backdrop.id === "shutdownModal" ||
+        backdrop.id === "conflictResolveModal" ||
+        backdrop.id === "serverConnectingModal" ||
+        backdrop.id === "serverPasswordModal"
+      ) return;
       backdrop.addEventListener("click", (e) => {
         if (e.target !== backdrop) return;
         backdrop.classList.add("hidden");
@@ -1252,41 +1344,69 @@
 
     // Server connecting & password modal handlers
     const switchLocalFromModal = async (pullGdrive) => {
+      if (serverConnectSwitching) return;
       stopServerConnectRetry();
-      const res = await BW.api.callApi("switch_to_local_mode", Boolean(pullGdrive));
-      if (!res || !res.ok) return showToast(res?.error || "로컬 모드 전환 실패", "error");
-      $("serverConnectingModal")?.classList.add("hidden");
-      $("serverPasswordModal")?.classList.add("hidden");
-      await applyBootstrapPayload(res);
-      if (res.auto_pull_gdrive) {
-        await runBackgroundStartupChecks(res);
+      setServerConnectingModalBusy(true, "로컬 모드로 전환하는 중…");
+      try {
+        const res = await BW.api.callApi("switch_to_local_mode", Boolean(pullGdrive));
+        if (!res || !res.ok) {
+          setServerConnectingModalBusy(false, res?.error || "로컬 모드 전환 실패");
+          return showToast(res?.error || "로컬 모드 전환 실패", "error");
+        }
+        $("serverConnectingModal")?.classList.add("hidden");
+        $("serverPasswordModal")?.classList.add("hidden");
+        await applyBootstrapPayload(res);
+        if (res.auto_pull_gdrive) {
+          await runBackgroundStartupChecks(res);
+        }
+        showToast("로컬 모드로 전환했습니다.", "success");
+      } finally {
+        setServerConnectingModalBusy(false);
       }
-      showToast("로컬 모드로 전환했습니다.", "success");
     };
     $("serverConnSwitchLocalPullBtn")?.addEventListener("click", () => switchLocalFromModal(true));
     $("serverConnSwitchLocalBtn")?.addEventListener("click", () => switchLocalFromModal(false));
     $("serverPasswordLocalBtn")?.addEventListener("click", () => switchLocalFromModal(false));
     $("serverConnOpenCacheBtn")?.addEventListener("click", async () => {
+      if (serverConnectSwitching) return;
       stopServerConnectRetry();
-      const cachedBoot = await BW.offline?.getSnapshot?.("bootstrap");
-      if (!cachedBoot || !cachedBoot.ok) {
-        showToast("저장된 오프라인 캐시가 없습니다. 로컬 모드로 전환해 주세요.", "info");
-        return;
+      setServerConnectingModalBusy(true, "오프라인 캐시를 불러오는 중…");
+      try {
+        const cachedBoot = await BW.offline?.getSnapshot?.("bootstrap");
+        if (!cachedBoot || !cachedBoot.ok) {
+          setServerConnectingModalBusy(false, "저장된 오프라인 캐시가 없습니다. 로컬 모드로 전환해 주세요.");
+          showToast("저장된 오프라인 캐시가 없습니다. 로컬 모드로 전환해 주세요.", "info");
+          scheduleNextServerConnectRetry(3000);
+          return;
+        }
+        $("serverConnectingModal")?.classList.add("hidden");
+        await applyBootstrapPayload({ ...cachedBoot, remote_mode: true });
+        BW.editor?.markOfflineDetected?.();
+        showToast("오프라인 캐시로 열었습니다 (연결 복구 시 자동 동기화).", "info");
+      } finally {
+        setServerConnectingModalBusy(false);
       }
-      $("serverConnectingModal")?.classList.add("hidden");
-      await applyBootstrapPayload({ ...cachedBoot, remote_mode: true });
-      BW.editor?.markOfflineDetected?.();
-      showToast("오프라인 캐시로 열었습니다 (연결 복구 시 자동 동기화).", "info");
     });
     $("serverConnChangeUrlBtn")?.addEventListener("click", async () => {
+      if (serverConnectSwitching) return;
       const val = $("serverConnChangeUrlInput")?.value.trim() || "";
       if (!val) return showToast("서버 주소를 입력하세요.", "error");
-      const r = await BW.api.callApi("set_server_connection", "server", val);
-      if (!r || !r.ok) return showToast(r?.error || "주소 변경 실패", "error");
-      if ($("serverConnectingUrlText")) $("serverConnectingUrlText").textContent = r.server_url || val;
-      if ($("serverConnectingStatusText")) $("serverConnectingStatusText").textContent = "새 서버 주소로 연결하는 중…";
-      const boot = await BW.api.callApi("get_bootstrap");
-      await handleBootstrapResult(boot);
+      stopServerConnectRetry();
+      setServerConnectingModalBusy(true, "새 서버 주소로 연결하는 중…");
+      try {
+        const r = await BW.api.callApi("set_server_connection", "server", val);
+        if (!r || !r.ok) {
+          setServerConnectingModalBusy(false, r?.error || "주소 변경 실패");
+          scheduleNextServerConnectRetry(3000);
+          return showToast(r?.error || "주소 변경 실패", "error");
+        }
+        if ($("serverConnectingUrlText")) $("serverConnectingUrlText").textContent = r.server_url || val;
+        const boot = await BW.api.callApi("get_bootstrap");
+        setServerConnectingModalBusy(false);
+        await handleBootstrapResult(boot);
+      } finally {
+        setServerConnectingModalBusy(false);
+      }
     });
     const submitServerPassword = async () => {
       const pw = $("serverPasswordInput")?.value || "";
@@ -1406,10 +1526,17 @@
     document.addEventListener("visibilitychange", () => {
       if (document.hidden || document.visibilityState === "hidden") {
         clearServerWatchTimer();
+        clearServerConnectRetryTimer();
         return;
       }
       if (document.visibilityState === "visible") {
         syncGdriveAuthOnResume();
+        if (isServerConnectingModalVisible()) {
+          if (!serverConnectBusy && !serverConnectSwitching) {
+            runServerConnectRetryOnce(serverConnectGen);
+          }
+          return;
+        }
         if (BW.state.remoteMode) {
           BW.editor?.refreshEditLockStatus?.();
           if (BW.editor?.hasUnsentChanges?.()) BW.editor?.kickOfflineSync?.();
@@ -1421,6 +1548,12 @@
     });
     if (typeof window.addEventListener === "function") {
       window.addEventListener("online", () => {
+        if (isServerConnectingModalVisible()) {
+          if (!serverConnectBusy && !serverConnectSwitching) {
+            runServerConnectRetryOnce(serverConnectGen);
+          }
+          return;
+        }
         if (BW.state.remoteMode) {
           BW.editor?.refreshEditLockStatus?.();
           if (BW.editor?.hasUnsentChanges?.()) {
@@ -1780,6 +1913,7 @@
     setMobileKeyboardOpen,
     handleAndroidBack,
     syncGdriveAuthOnResume,
+    stopServerConnectRetry,
     refreshServerAvailabilityWatch,
     stopServerAvailabilityWatch,
     probeSavedServerOnce,

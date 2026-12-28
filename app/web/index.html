@@ -924,7 +924,7 @@
 </div>
 
 <!-- 서버 연결 중 / 복구 모달 -->
-<div class="modal-backdrop hidden" id="serverConnectingModal" role="dialog" aria-modal="true" style="z-index:118;">
+<div class="modal-backdrop connecting-backdrop hidden" id="serverConnectingModal" role="dialog" aria-modal="true" style="z-index:118;">
   <div class="modal-card dialog-sm">
     <div class="modal-head">
       <h2>🔄 서버에 연결하는 중…</h2>
@@ -938,7 +938,7 @@
       <button class="btn-secondary" id="serverConnSwitchLocalBtn" type="button">💻 로컬 모드로 전환</button>
       <button class="btn-secondary" id="serverConnOpenCacheBtn" type="button">📡 오프라인 캐시로 열기</button>
       <div class="field-row" style="gap:8px; margin-top:6px;">
-        <input class="field-input" id="serverConnChangeUrlInput" type="url" placeholder="https://book.example.com" style="flex:1;">
+        <input class="field-input" id="serverConnChangeUrlInput" type="url" placeholder="https://book.example.com" style="flex:1; min-width:0;">
         <button class="btn-secondary" id="serverConnChangeUrlBtn" type="button" style="white-space:nowrap;">변경</button>
       </div>
     </div>
@@ -946,7 +946,7 @@
 </div>
 
 <!-- 서버 비밀번호 인증 모달 -->
-<div class="modal-backdrop hidden" id="serverPasswordModal" role="dialog" aria-modal="true" style="z-index:119;">
+<div class="modal-backdrop connecting-backdrop hidden" id="serverPasswordModal" role="dialog" aria-modal="true" style="z-index:119;">
   <div class="modal-card dialog-sm">
     <div class="modal-head">
       <h2>🔒 서버 비밀번호 입력</h2>
@@ -964,7 +964,7 @@
 </div>
 
 <!-- 공통 입력 / 확인 모달 -->
-<div class="modal-backdrop hidden" id="dialogModal" role="dialog" aria-modal="true" style="z-index:115;">
+<div class="modal-backdrop hidden" id="dialogModal" role="dialog" aria-modal="true" style="z-index:125;">
   <div class="modal-card dialog-sm">
     <div class="modal-head">
       <h2 id="dialogTitle">확인</h2>

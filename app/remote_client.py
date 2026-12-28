@@ -209,19 +209,48 @@ class RemoteServerClient:
         return f"{SESSION_COOKIE_NAME}={val}"
 
     def probe_health(self, timeout: float = 1.5) -> dict[str, Any]:
+        """Fast single-attempt, lock-free health probe that never blocks switch/close calls."""
         t0 = time.monotonic()
+        conn: http.client.HTTPConnection | None = None
+        full_path = f"{self._base_path}/api/health" if self._base_path else "/api/health"
         try:
-            status, _hdrs, raw = self._request_raw(
+            to = max(0.3, min(15.0, float(timeout)))
+        except (TypeError, ValueError):
+            to = 1.5
+        try:
+            if self._scheme == "https":
+                conn = http.client.HTTPSConnection(
+                    self._host,
+                    self._port,
+                    timeout=to,
+                    context=ssl.create_default_context(),
+                )
+            else:
+                conn = http.client.HTTPConnection(self._host, self._port, timeout=to)
+            conn.request(
                 "GET",
-                "/api/health",
-                headers={"Accept": "application/json"},
-                timeout=timeout,
-                allow_retry_fresh=True,
+                full_path,
+                headers={
+                    "Accept": "application/json",
+                    "Accept-Encoding": "gzip",
+                    "Connection": "close",
+                },
             )
+            sock = conn.sock
+            if sock is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+            resp = conn.getresponse()
+            raw = resp.read()
+            encoding = str(resp.headers.get("Content-Encoding") or "")
+            status = int(resp.status)
             latency_ms = int(round((time.monotonic() - t0) * 1000))
             if status != 200:
                 return {"ok": False, "network_error": True, "error": f"HTTP {status}"}
-            parsed = json.loads(raw.decode("utf-8"))
+            decoded = _decode_response_bytes(raw, encoding)
+            parsed = json.loads(decoded.decode("utf-8"))
             if not isinstance(parsed, dict) or not parsed.get("ok") or parsed.get("mode") != "server":
                 return {"ok": False, "network_error": True, "error": "BookWorkshop 서버 응답(/api/health)이 올바르지 않습니다."}
             return {
@@ -233,6 +262,12 @@ class RemoteServerClient:
             }
         except Exception as exc:
             return {"ok": False, "network_error": True, "error": str(exc)}
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
     def auth_status(self, timeout: float = 5.0) -> dict[str, Any]:
         try:

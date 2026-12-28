@@ -425,96 +425,109 @@ class WorkshopAPI:
     # Bootstrap & book switching
     # ------------------------------------------------------------------
 
+    def _build_local_bootstrap_locked(self, state: dict[str, Any]) -> dict[str, Any]:
+        has_book = self.book_manager.book_dir is not None and self.editor_store is not None
+        payload: dict[str, Any] = {
+            "app_version": APP_VERSION,
+            "app_mode": self.app_mode,
+            "android_version_code": self.android_version_code,
+            "remote_mode": False,
+            "server_url": str(state.get("server_url") or ""),
+            "server_version": "",
+            "default_books_dir": str(self.books_dir),
+            "has_book": has_book,
+            "book_dir": str(self.book_manager.book_dir) if has_book else "",
+            "last_scene_id": self.app_state.get_last_scene(self.book_manager.book_dir) if (has_book and self.app_mode != "guest") else "",
+            "gdrive_status": self.gdrive_client.status_info(),
+            "app_state": self._local_state_payload(state),
+            "has_pending_local_backup": bool(
+                has_book and (
+                    (self.backup_scheduler is not None and self.backup_scheduler.has_pending_changes())
+                    or (self.book_manager.book_dir is not None and read_pending_backup(self.book_manager.book_dir) is not None)
+                )
+            ),
+            "auto_pull_gdrive": False,
+        }
+        if self.app_mode == "server":
+            with self._edit_lock_guard:
+                payload["edit_lock"] = self._snapshot_edit_lock_locked("")
+        if has_book:
+            _, store = self._require_book()
+            payload["book"] = self._build_tree_payload()
+            payload["editor_prefs"] = store.get_editor_prefs(state.get("global_editor_prefs"))
+            payload["text_transforms"] = store.get_text_transforms(state.get("global_text_transforms"))
+            payload["notes_cuts"] = store.get_notes_cuts()
+        last_bg_path = self.app_state.global_dir / "last_bg_backup.json"
+        if last_bg_path.is_file():
+            try:
+                rec = json.loads(last_bg_path.read_text(encoding="utf-8"))
+                if isinstance(rec, dict) and not rec.get("ok"):
+                    err_msg = str(rec.get("error") or "").strip()
+                    payload["bg_backup_notice"] = (
+                        f"이전 종료 시 클라우드 백업이 완료되지 않아 자동으로 다시 시도합니다: {err_msg}"
+                        if err_msg
+                        else "이전 종료 시 클라우드 백업이 완료되지 않아 자동으로 다시 시도합니다."
+                    )
+            except Exception:
+                pass
+            try:
+                last_bg_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return self._ok(**payload)
+
     def get_bootstrap(self) -> dict[str, Any]:
         with self._lock:
             state = self.app_state.load()
             rc = self._remote_client
-            if rc is not None:
-                base_local = {
-                    "remote_mode": True,
-                    "server_url": rc.server_url,
-                    "server_version": self._remote_server_version,
-                    "app_version": APP_VERSION,
-                    "app_mode": self.app_mode,
-                    "android_version_code": self.android_version_code,
-                    "app_state": self._local_state_payload(state),
-                }
-                probe = rc.probe_health(timeout=1.5)
-                if not probe.get("ok"):
-                    return {
-                        "ok": False,
-                        "network_error": True,
-                        "error": str(probe.get("error") or "서버에 연결할 수 없습니다."),
-                        **base_local,
-                    }
-                self._remote_server_version = str(probe.get("version") or "")
-                base_local["server_version"] = self._remote_server_version
-                remote = rc.call("get_bootstrap", [], timeout=8.0)
-                if remote.get("auth_required"):
-                    return {
-                        "ok": False,
-                        "auth_required": True,
-                        "error": str(remote.get("error") or "서버 비밀번호가 필요합니다."),
-                        **base_local,
-                    }
-                if not remote.get("ok"):
-                    return {
-                        "ok": False,
-                        "network_error": bool(remote.get("network_error")),
-                        "error": str(remote.get("error") or "서버 초기화 실패"),
-                        **base_local,
-                    }
-                return self._overlay_remote_bootstrap(remote)
-
-            has_book = self.book_manager.book_dir is not None and self.editor_store is not None
-            payload: dict[str, Any] = {
+            if rc is None:
+                return self._build_local_bootstrap_locked(state)
+            base_local = {
+                "remote_mode": True,
+                "server_url": rc.server_url,
+                "server_version": self._remote_server_version,
                 "app_version": APP_VERSION,
                 "app_mode": self.app_mode,
                 "android_version_code": self.android_version_code,
-                "remote_mode": False,
-                "server_url": str(state.get("server_url") or ""),
-                "server_version": "",
-                "default_books_dir": str(self.books_dir),
-                "has_book": has_book,
-                "book_dir": str(self.book_manager.book_dir) if has_book else "",
-                "last_scene_id": self.app_state.get_last_scene(self.book_manager.book_dir) if (has_book and self.app_mode != "guest") else "",
-                "gdrive_status": self.gdrive_client.status_info(),
                 "app_state": self._local_state_payload(state),
-                "has_pending_local_backup": bool(
-                    has_book and (
-                        (self.backup_scheduler is not None and self.backup_scheduler.has_pending_changes())
-                        or (self.book_manager.book_dir is not None and read_pending_backup(self.book_manager.book_dir) is not None)
-                    )
-                ),
-                "auto_pull_gdrive": False,
             }
-            if self.app_mode == "server":
-                with self._edit_lock_guard:
-                    payload["edit_lock"] = self._snapshot_edit_lock_locked("")
-            if has_book:
-                _, store = self._require_book()
-                payload["book"] = self._build_tree_payload()
-                payload["editor_prefs"] = store.get_editor_prefs(state.get("global_editor_prefs"))
-                payload["text_transforms"] = store.get_text_transforms(state.get("global_text_transforms"))
-                payload["notes_cuts"] = store.get_notes_cuts()
-            last_bg_path = self.app_state.global_dir / "last_bg_backup.json"
-            if last_bg_path.is_file():
-                try:
-                    rec = json.loads(last_bg_path.read_text(encoding="utf-8"))
-                    if isinstance(rec, dict) and not rec.get("ok"):
-                        err_msg = str(rec.get("error") or "").strip()
-                        payload["bg_backup_notice"] = (
-                            f"이전 종료 시 클라우드 백업이 완료되지 않아 자동으로 다시 시도합니다: {err_msg}"
-                            if err_msg
-                            else "이전 종료 시 클라우드 백업이 완료되지 않아 자동으로 다시 시도합니다."
-                        )
-                except Exception:
-                    pass
-                try:
-                    last_bg_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            return self._ok(**payload)
+
+        probe = rc.probe_health(timeout=1.5)
+        if not probe.get("ok"):
+            return {
+                "ok": False,
+                "network_error": True,
+                "error": str(probe.get("error") or "서버에 연결할 수 없습니다."),
+                **base_local,
+            }
+        detected_ver = str(probe.get("version") or "")
+        base_local["server_version"] = detected_ver
+
+        remote = rc.call("get_bootstrap", [], timeout=8.0)
+        if remote.get("auth_required"):
+            with self._lock:
+                if self._remote_client is rc:
+                    self._remote_server_version = detected_ver
+            return {
+                "ok": False,
+                "auth_required": True,
+                "error": str(remote.get("error") or "서버 비밀번호가 필요합니다."),
+                **base_local,
+            }
+        if not remote.get("ok"):
+            return {
+                "ok": False,
+                "network_error": bool(remote.get("network_error")),
+                "error": str(remote.get("error") or "서버 초기화 실패"),
+                **base_local,
+            }
+        with self._lock:
+            if self._remote_client is not rc:
+                if self._remote_client is None:
+                    return self._build_local_bootstrap_locked(self.app_state.load())
+                return {"ok": False, "cancelled": True, "error": "서버 연결 대상이 변경되었습니다."}
+            self._remote_server_version = detected_ver
+            return self._overlay_remote_bootstrap(remote)
 
     def create_book(self, folder_path: str = "", title: str = "", author: str = "") -> dict[str, Any]:
         with self._lock:
@@ -1006,6 +1019,8 @@ class WorkshopAPI:
             return self._err(f"서버 연결 실패: {exc}")
 
     def set_server_connection(self, mode: str, server_url: str = "") -> dict[str, Any]:
+        old_rc: RemoteServerClient | None = None
+        old_lock_cid = ""
         with self._lock:
             try:
                 clean_mode = str(mode or "local").strip().lower()
@@ -1021,13 +1036,8 @@ class WorkshopAPI:
                     return res
                 norm_url = self._normalize_server_url(server_url)
                 self._close_local_book()
-                if self._remote_client is not None:
-                    if self._last_remote_lock_client_id:
-                        try:
-                            self._remote_client.release_lock(self._last_remote_lock_client_id, timeout=1.0)
-                        except Exception:
-                            pass
-                    self._remote_client.close()
+                old_rc = self._remote_client
+                old_lock_cid = self._last_remote_lock_client_id
                 self._last_remote_lock_client_id = ""
                 self._remote_server_version = ""
                 self.app_state.update(
@@ -1037,33 +1047,44 @@ class WorkshopAPI:
                 )
                 self._remote_client = RemoteServerClient(norm_url, self.app_state.global_dir)
                 self._update_window_title("")
-                return self._ok(client_mode="server", server_url=norm_url, live_switched=True)
+                result = self._ok(client_mode="server", server_url=norm_url, live_switched=True)
             except Exception as exc:
                 return self._err(exc)
+        if old_rc is not None:
+            if old_lock_cid:
+                try:
+                    old_rc.release_lock(old_lock_cid, timeout=1.0)
+                except Exception:
+                    pass
+            threading.Thread(target=old_rc.close, daemon=True).start()
+        return result
 
     def switch_to_local_mode(self, pull_gdrive: bool = False) -> dict[str, Any]:
+        old_rc: RemoteServerClient | None = None
+        old_lock_cid = ""
         with self._lock:
             try:
-                rc = self._remote_client
-                if rc is not None:
-                    if self._last_remote_lock_client_id:
-                        try:
-                            rc.release_lock(self._last_remote_lock_client_id, timeout=1.0)
-                        except Exception:
-                            pass
-                    rc.close()
+                old_rc = self._remote_client
+                old_lock_cid = self._last_remote_lock_client_id
                 self._remote_client = None
                 self._last_remote_lock_client_id = ""
                 self._remote_server_version = ""
                 self.app_state.update(client_mode="local")
                 if self.app_mode != "guest":
                     self._try_load_last_book()
-                boot = self.get_bootstrap()
-                boot["auto_pull_gdrive"] = bool(pull_gdrive)
-                boot["live_switched"] = True
-                return boot
+                boot = self._build_local_bootstrap_locked(self.app_state.load())
             except Exception as exc:
                 return self._err(exc)
+        if old_rc is not None:
+            if old_lock_cid:
+                try:
+                    old_rc.release_lock(old_lock_cid, timeout=1.0)
+                except Exception:
+                    pass
+            threading.Thread(target=old_rc.close, daemon=True).start()
+        boot["auto_pull_gdrive"] = bool(pull_gdrive)
+        boot["live_switched"] = True
+        return boot
 
     def set_server_banner_suppressed(self, suppressed: bool = True) -> dict[str, Any]:
         with self._lock:

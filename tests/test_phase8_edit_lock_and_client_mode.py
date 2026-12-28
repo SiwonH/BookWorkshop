@@ -446,7 +446,7 @@ const mockDoc = {
   createRange: () => ({ setStart() {}, setEnd() {}, cloneRange() { return this; }, getBoundingClientRect() { return { top: 0, bottom: 20, height: 20, width: 1 }; } }),
   addEventListener: (t, fn) => { (docListeners[t] = docListeners[t] || []).push(fn); },
   querySelector: () => null,
-  querySelectorAll: () => [],
+  querySelectorAll: (sel) => sel === ".modal-backdrop" ? [byId.serverConnectingModal, byId.serverPasswordModal] : [],
 };
 
 const srv = {
@@ -457,6 +457,10 @@ const srv = {
   epoch: 1,
   pollCount: 0,
   autoHandoverAfterPolls: 2,
+  bootDelayMs: 0,
+  inFlightBoots: 0,
+  maxInFlightBoots: 0,
+  delayedBootReturnRemote: false,
   scenes: {
     sc_1: { content: "1화 초안", rev: 1, title: "1화" },
     sc_2: { content: "2화 미리캐시 원고", rev: 3, title: "2화" },
@@ -499,9 +503,20 @@ const api = {
   async remote_cache_delete(s, k) { delete diskCache[s][k]; return { ok: true }; },
   async remote_cache_list(s) { return { ok: true, items: Object.values(diskCache[s]) }; },
   async get_bootstrap() {
-    if (srv.mode === "unreachable") return { ok: false, remote_mode: true, network_error: true, server_url: "http://192.168.45.130:8090", error: "refused", app_state: remoteBoot.app_state };
-    if (srv.mode === "auth") return { ok: false, remote_mode: true, auth_required: true, server_url: "http://192.168.45.130:8090", error: "서버 비밀번호 로그인이 필요합니다.", app_state: remoteBoot.app_state };
-    return { ...remoteBoot, edit_lock: lockPayload("") };
+    srv.inFlightBoots += 1;
+    if (srv.inFlightBoots > srv.maxInFlightBoots) srv.maxInFlightBoots = srv.inFlightBoots;
+    try {
+      if (srv.bootDelayMs > 0) {
+        const retRemote = srv.delayedBootReturnRemote;
+        await new Promise((r) => setTimeout(r, srv.bootDelayMs));
+        if (retRemote) return { ...remoteBoot, edit_lock: lockPayload("") };
+      }
+      if (srv.mode === "unreachable") return { ok: false, remote_mode: true, network_error: true, server_url: "http://192.168.45.130:8090", error: "refused", app_state: remoteBoot.app_state };
+      if (srv.mode === "auth") return { ok: false, remote_mode: true, auth_required: true, server_url: "http://192.168.45.130:8090", error: "서버 비밀번호 로그인이 필요합니다.", app_state: remoteBoot.app_state };
+      return { ...remoteBoot, edit_lock: lockPayload("") };
+    } finally {
+      srv.inFlightBoots -= 1;
+    }
   },
   async server_auth_login(pw) {
     if (pw !== "secret") return { ok: false, error: "비밀번호가 올바르지 않습니다." };
@@ -579,11 +594,15 @@ for (const rel of config.scripts) {
   for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
   await new Promise((r) => setTimeout(r, 40));
   const connModalOpen = !byId.serverConnectingModal.classList.contains("hidden");
+  await byId.serverConnectingModal.dispatchEvent({ type: "click", target: byId.serverConnectingModal });
+  const connBackdropBlocked = !byId.serverConnectingModal.classList.contains("hidden");
 
   // 2. Auth required -> opens #serverPasswordModal, login succeeds -> opens book locked
   srv.mode = "auth";
   await sandbox.BW.app.reloadFromBackend();
   const pwModalOpen = !byId.serverPasswordModal.classList.contains("hidden");
+  await byId.serverPasswordModal.dispatchEvent({ type: "click", target: byId.serverPasswordModal });
+  const pwBackdropBlocked = !byId.serverPasswordModal.classList.contains("hidden");
   byId.serverPasswordInput.value = "secret";
   await byId.serverPasswordSubmitBtn.dispatchEvent({ type: "click" });
   await new Promise((r) => setTimeout(r, 420)); // wait for background prefetch
@@ -619,6 +638,26 @@ for (const rel of config.scripts) {
   await new Promise((r) => setTimeout(r, 60));
   const liveSwitchedLocal = sandbox.BW.state.remoteMode === false;
 
+  // 7. Sequential retry & stale-retry discard when switching to local mode mid-flight
+  srv.mode = "unreachable";
+  srv.bootDelayMs = 0;
+  srv.inFlightBoots = 0;
+  srv.maxInFlightBoots = 0;
+  srv.delayedBootReturnRemote = false;
+  await sandbox.BW.app.reloadFromBackend();
+  srv.bootDelayMs = 180;
+  srv.delayedBootReturnRemote = true;
+  // Trigger retry via visibilitychange twice concurrently -> must NOT overlap
+  for (const fn of docListeners["visibilitychange"] || []) await fn();
+  for (const fn of docListeners["visibilitychange"] || []) await fn();
+  const sequentialNoOverlap = srv.maxInFlightBoots === 1;
+  // Click local switch while delayed retry is still pending -> stale retry must be ignored
+  await new Promise((r) => setTimeout(r, 30));
+  await byId.serverConnSwitchLocalBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 240));
+  const staleRetryIgnored = sandbox.BW.state.remoteMode === false && byId.serverConnectingModal.classList.contains("hidden");
+
+  sandbox.BW.app.stopServerConnectRetry();
   sandbox.BW.app.stopServerAvailabilityWatch();
   sandbox.BW.editor.stopOfflineWatch();
   sandbox.BW.editor.stopEditLockTimers();
@@ -626,7 +665,9 @@ for (const rel of config.scripts) {
   process.stdout.write(JSON.stringify({
     errors,
     connModalOpen,
+    connBackdropBlocked,
     pwModalOpen,
+    pwBackdropBlocked,
     pwModalClosed,
     startsLocked,
     bannerWarning,
@@ -636,6 +677,8 @@ for (const rel of config.scripts) {
     alertShownAfterThreshold,
     alertClearedOnRecovery,
     liveSwitchedLocal,
+    sequentialNoOverlap,
+    staleRetryIgnored,
   }));
 })().catch((err) => {
   process.stderr.write(String(err && err.stack || err));
@@ -714,6 +757,71 @@ for (const rel of config.scripts) {
             finally:
                 api.shutdown(run_close_backup=False)
                 srv.stop()
+
+    def test_unreachable_server_bootstrap_does_not_block_local_switch(self) -> None:
+        import concurrent.futures
+        import socket
+        import threading
+        import time
+
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(16)
+        port = srv_sock.getsockname()[1]
+        conns: list[socket.socket] = []
+        stop = threading.Event()
+
+        def _accept_loop() -> None:
+            srv_sock.settimeout(0.15)
+            while not stop.is_set():
+                try:
+                    c, _ = srv_sock.accept()
+                    conns.append(c)
+                except OSError:
+                    pass
+
+        accept_thread = threading.Thread(target=_accept_loop, daemon=True)
+        accept_thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                g = tmp_dir / "global"
+                b = tmp_dir / "books"
+                AppStateStore(g).update(client_mode="server", server_url=f"http://127.0.0.1:{port}")
+                api = WorkshopAPI(global_dir=g, books_dir=b, app_mode="android")
+                proxy = JsApiProxy(api)
+                pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+                try:
+                    t0 = time.monotonic()
+                    boot = proxy.get_bootstrap()
+                    dt_boot = time.monotonic() - t0
+                    self.assertFalse(boot["ok"])
+                    self.assertTrue(boot["network_error"])
+                    self.assertLess(dt_boot, 2.3, f"Single-attempt probe took too long: {dt_boot:.2f}s")
+
+                    f_retry = pool.submit(proxy.get_bootstrap)
+                    time.sleep(0.15)
+                    t_sw = time.monotonic()
+                    sw = proxy.switch_to_local_mode(False)
+                    dt_sw = time.monotonic() - t_sw
+                    self.assertTrue(sw["ok"] and not sw["remote_mode"], sw)
+                    self.assertLess(dt_sw, 0.5, f"switch_to_local_mode blocked behind probe: {dt_sw:.2f}s")
+
+                    retry_res = f_retry.result(timeout=5.0)
+                    self.assertFalse(retry_res["ok"])
+                    self.assertFalse(api.is_remote_active())
+                finally:
+                    pool.shutdown(wait=True)
+                    api.shutdown(run_close_backup=False)
+        finally:
+            stop.set()
+            accept_thread.join(timeout=1.0)
+            for c in conns:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            srv_sock.close()
 
     def test_js_local_mode_server_availability_banner_and_suppression(self) -> None:
         node_bin = shutil.which("node")
