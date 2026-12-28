@@ -26,6 +26,7 @@
     searchIdx: -1,
     searchComposing: false,
     searchCommitTimer: null,
+    searchFocusTimer: null,
     lastSearchQuery: "",
     openSceneGen: 0,
     activeChapterEditor: null, // used when cursor is inside continuous chapter view
@@ -1418,17 +1419,22 @@
     editorState.searchComposing = false;
     clearTimeout(editorState.searchCommitTimer);
     editorState.searchCommitTimer = null;
+    clearTimeout(editorState.searchFocusTimer);
+    editorState.searchFocusTimer = null;
     $("searchBar")?.classList.remove("hidden");
     $("findBtn")?.classList.add("active");
     setSearchReplaceExpanded(Boolean(focusReplace));
+    const target = focusReplace ? $("replaceQueryInput") : $("searchQueryInput");
     const isAndroid = Boolean(document.body?.classList?.contains("platform-android"));
     if (isAndroid) {
-      if (document.activeElement && typeof document.activeElement.blur === "function") {
-        document.activeElement.blur();
-      }
+      editorState.searchFocusTimer = setTimeout(() => {
+        editorState.searchFocusTimer = null;
+        if (!$("searchBar")?.classList?.contains("hidden")) {
+          target?.focus?.();
+        }
+      }, 50);
     } else {
-      const target = focusReplace ? $("replaceQueryInput") : $("searchQueryInput");
-      target?.focus();
+      target?.focus?.();
     }
     if (($("searchQueryInput")?.value || "") || editorState.searchMatches.length > 0) {
       runSingleSearch();
@@ -1442,6 +1448,8 @@
     editorState.searchComposing = false;
     clearTimeout(editorState.searchCommitTimer);
     editorState.searchCommitTimer = null;
+    clearTimeout(editorState.searchFocusTimer);
+    editorState.searchFocusTimer = null;
     editorState.lastSearchQuery = "";
     $("searchQueryInput")?.blur?.();
     $("replaceQueryInput")?.blur?.();
@@ -2219,9 +2227,20 @@
     $("searchToggleReplaceBtn")?.addEventListener("click", () => {
       const row = $("searchReplaceRow");
       const willOpen = Boolean(row && row.classList.contains("hidden"));
+      clearTimeout(editorState.searchFocusTimer);
+      editorState.searchFocusTimer = null;
       setSearchReplaceExpanded(willOpen);
-      if (willOpen && !document.body?.classList?.contains("platform-android")) {
-        $("replaceQueryInput")?.focus();
+      if (willOpen) {
+        if (document.body?.classList?.contains("platform-android")) {
+          editorState.searchFocusTimer = setTimeout(() => {
+            editorState.searchFocusTimer = null;
+            if (!$("searchReplaceRow")?.classList?.contains("hidden")) {
+              $("replaceQueryInput")?.focus?.();
+            }
+          }, 50);
+        } else {
+          $("replaceQueryInput")?.focus?.();
+        }
       }
     });
     document.addEventListener("selectionchange", updateSelectionMetrics);

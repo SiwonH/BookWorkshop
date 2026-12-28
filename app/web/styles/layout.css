@@ -1493,9 +1493,33 @@ body.platform-android #replayBtn {
   display: none !important;
 }
 body.platform-android .search-bar {
+  position: absolute;
+  top: 48px;
+  left: 0;
+  right: 0;
+  z-index: 30;
   padding: 6px 8px;
   gap: 6px;
   background: var(--surface-2);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
+}
+body.platform-android .search-bar.hidden {
+  display: flex !important;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+  z-index: -1;
+  box-shadow: none;
+}
+body.platform-android .search-row-replace.hidden {
+  display: flex !important;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 body.platform-android .search-row-main .search-input {
   min-width: 0;
@@ -1775,11 +1799,18 @@ body.platform-android .mobile-dim {
   z-index: 70;
 }
 body.platform-android.focus-mode .editor-header,
-body.platform-android.focus-mode #searchBar,
 body.platform-android.focus-mode .editor-footer,
 body.platform-android.focus-mode .mobile-kbd-bar,
 body.platform-android.focus-mode .mobile-bottom-nav {
   display: none !important;
+}
+body.platform-android.focus-mode #searchBar {
+  display: flex !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  z-index: -1 !important;
+  box-shadow: none !important;
 }
 body.platform-android.focus-mode .paper-sheet {
   padding-top: 26px;

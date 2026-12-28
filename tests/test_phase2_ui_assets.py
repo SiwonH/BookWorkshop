@@ -666,6 +666,24 @@ vm.runInContext(bridgeCode, vm.createContext(sandbox), { filename: "bridge.js" }
         self.assertIsNotNone(q_tag, "Expected #searchQueryInput in index.html")
         self.assertIn('type="text"', q_tag.group(0), "#searchQueryInput must use type=text for Android Korean IME")
         self.assertNotIn('type="search"', q_tag.group(0))
+        self.assertNotIn("enterkeyhint", q_tag.group(0))
+        self.assertNotIn('autocomplete="off"', q_tag.group(0))
+
+        # Android search bar must stay permanently mounted in the render tree (no display: none)
+        css = (WEB_DIR / "styles" / "layout.css").read_text(encoding="utf-8")
+        m_bar = re.search(r"body\.platform-android\s+\.search-bar\s*\{([^}]*)\}", css, re.S)
+        self.assertIsNotNone(m_bar, "Missing body.platform-android .search-bar rule")
+        self.assertRegex(m_bar.group(1), r"position\s*:\s*absolute\s*;")
+        self.assertRegex(m_bar.group(1), r"z-index\s*:\s*30\s*;")
+        m_hidden = re.search(r"body\.platform-android\s+\.search-bar\.hidden\s*\{([^}]*)\}", css, re.S)
+        self.assertIsNotNone(m_hidden, "Missing body.platform-android .search-bar.hidden rule")
+        self.assertRegex(m_hidden.group(1), r"display\s*:\s*flex\s*!important\s*;")
+        self.assertRegex(m_hidden.group(1), r"visibility\s*:\s*hidden\s*;")
+        self.assertRegex(m_hidden.group(1), r"pointer-events\s*:\s*none\s*;")
+        self.assertNotIn("display: none", m_hidden.group(1))
+        m_focus_hide = re.search(r"body\.platform-android\.focus-mode\s+#searchBar\s*\{([^}]*)\}", css, re.S)
+        self.assertIsNotNone(m_focus_hide, "Missing body.platform-android.focus-mode #searchBar rule")
+        self.assertNotIn("display: none", m_focus_hide.group(1))
 
         html_ids = sorted(set(re.findall(r'\bid="([^"]+)"', html)))
         has_hidden = {}
@@ -897,14 +915,16 @@ for (const rel of config.scripts) {
   for (const fn of docListeners["DOMContentLoaded"] || []) await fn();
   await new Promise((r) => setTimeout(r, 40));
 
-  // --- Search & Korean IME verification (Android: no programmatic focus after unhiding) ---
+  // --- Search & Korean IME verification (Android: delayed 50ms focus, never display:none) ---
   const josaDefaultOff = byId.searchJosaChk.checked === false;
   editorRenderCount = 0;
   searchInputFocusCount = 0;
   searchInputBlurCount = 0;
   replaceInputFocusCount = 0;
   await byId.findBtn.dispatchEvent({ type: "click" });
-  const androidOpenNoAutoFocus = searchInputFocusCount === 0;
+  const androidOpenNoSyncFocus = searchInputFocusCount === 0;
+  await new Promise((r) => setTimeout(r, 75));
+  const androidOpenDelayedFocus = searchInputFocusCount === 1;
   const noRenderOnEmptyOpen = editorRenderCount === 0;
   const replaceHiddenInitially = byId.searchReplaceRow.classList.contains("hidden");
   byId.editorScroll.scrollTop = 250;
@@ -939,11 +959,13 @@ for (const rel of config.scripts) {
   const nextAfterFreshQueryOk = byId.searchCountText.textContent === "2 / 2";
   const noFocusStealOrSelection = editorFocusCount === 0 && addRangeCount === 0;
 
-  // Replace toggle expands & collapses #searchReplaceRow without programmatic focus on Android
+  // Replace toggle expands #searchReplaceRow with 50ms-delayed focus on Android
   replaceInputFocusCount = 0;
   await byId.searchToggleReplaceBtn.dispatchEvent({ type: "click" });
   const replaceExpanded = !byId.searchReplaceRow.classList.contains("hidden") && byId.searchToggleReplaceBtn.getAttribute("aria-expanded") === "true";
-  const androidReplaceNoAutoFocus = replaceInputFocusCount === 0;
+  const androidReplaceNoSyncFocus = replaceInputFocusCount === 0;
+  await new Promise((r) => setTimeout(r, 75));
+  const androidReplaceDelayedFocus = replaceInputFocusCount === 1;
 
   // Close search blurs inputs, preserves scrollTop, clears marks, collapses replace row, never focuses editor
   const scrollBeforeClose = byId.editorScroll.scrollTop;
@@ -958,6 +980,13 @@ for (const rel of config.scripts) {
     editorFocusCount === 0 &&
     addRangeCount === 0 &&
     searchInputBlurCount > 0;
+
+  // Closing within 50ms cancels the pending delayed focus cleanly
+  searchInputFocusCount = 0;
+  await byId.findBtn.dispatchEvent({ type: "click" });
+  await byId.searchCloseBtn.dispatchEvent({ type: "click" });
+  await new Promise((r) => setTimeout(r, 75));
+  const androidCloseCancelsPendingFocus = searchInputFocusCount === 0;
 
   // Desktop mode (without platform-android) still auto-focuses #searchQueryInput on open
   mockDoc.body.classList.remove("platform-android");
@@ -1010,7 +1039,8 @@ for (const rel of config.scripts) {
   process.stdout.write(JSON.stringify({
     errors,
     josaDefaultOff,
-    androidOpenNoAutoFocus,
+    androidOpenNoSyncFocus,
+    androidOpenDelayedFocus,
     noRenderOnEmptyOpen,
     noRenderDuringComposition,
     replaceHiddenInitially,
@@ -1022,8 +1052,10 @@ for (const rel of config.scripts) {
     nextAfterFreshQueryOk,
     noFocusStealOrSelection,
     replaceExpanded,
-    androidReplaceNoAutoFocus,
+    androidReplaceNoSyncFocus,
+    androidReplaceDelayedFocus,
     closeClean,
+    androidCloseCancelsPendingFocus,
     desktopOpenAutoFocus,
     skippedDupCachePut,
     overlayClosedImmediately,
